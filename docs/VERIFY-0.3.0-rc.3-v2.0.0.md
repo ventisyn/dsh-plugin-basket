@@ -47,9 +47,14 @@ node --check 全部源码 / 测试文件通过
 - 改名后 header 仍记着旧 cwd 的会话有 10 个。之后陆续清理（旧会话自己经 `POST /api/besket/session/delete` 删掉 8 个——7 个子代理会话 + 1 个空会话，其余由用户清理），现在只剩一个旧会话还记着旧 cwd。
 - ⚠️ 清理时把旧路径的 junction 也删了：那个旧会话的下一轮随即以 `WORKING_DIRECTORY_UNAVAILABLE` 失败（`working-directory: directory does not exist … is also unavailable`，见 [PITFALLS.md](PITFALLS.md) ⑭）。诊断后已重建 junction，旧会话的 cwd 重新可解析。
 
+### 2.3 发布后（2026-12-17 04:03–04:10）
+
+- 发布：dev 改名为 `0.3.0-rc.3-v2.0.0` 并推送；tag `release/0.3.0-rc.3-v2.0.0` 指向同一提交 `4358e93`；GitHub Release 已建（非 draft），GitHub 默认分支切到 `0.3.0-rc.3-v2.0.0`；按 X 位保留策略，远端只保留 1.x 最新分支 `0.3.0-rc.3-v1.7.0` 与本次版本分支。
+- 本机 profile 的依赖从 `link:` 换成 `github:ventisyn/dsh-plugin-besket#release/0.3.0-rc.3-v2.0.0`，`node_modules` 里为实体目录、版本 `0.3.0-rc.3-v2.0.0`。
+- 发布后在 live 实例核对：`--dump-config` 0 error/warn 且七行 `besket*` 在；`restart_harness` 热重启成功（ok true、resume delivered）；`GET /api/besket/restart/status` 报 `version: 0.3.0-rc.3-v2.0.0`；六条 `/api/besket/*/status` 探针 200、旧前缀 404、`window.__dshBesket.features()` 六项全 `true`。
+
 ## 3. 仍然未验证
 
-- 远端发布：`0.3.0-rc.3-v2.0.0` 还停在本地 dev 分支，未 push / tag / Release，默认分支未切；发布后以 release ref 安装进本机 profile 的流程也没走。
 - 真实旧会话里旧 provider 的删除摘要重放（只做了单测；隔离实例里没有旧删除记录）。
 - 旧 `localStorage` 键的真实浏览器迁移（只做了单测，用假 `localStorage`）。
 - `$DSH_HOME/agent-control/` 旧运行数据的迁移：本版不迁移、不读取（新目录 `$DSH_HOME/besket/`）；只做过读取路径的静态确认，没有真实旧数据回放。

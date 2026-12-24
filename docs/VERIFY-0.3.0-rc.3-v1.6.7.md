@@ -37,7 +37,7 @@
 
 - 子代理后代会话删除、fork 保留、`TURN_COMPACTED`、`DELETE_FAILED` 真实渲染等旧版「仍然未验证」项未重跑。
 - `restart_harness` 模型工具路径（本轮只验了 HTTP POST /restart 与 UI 设置页入口背后的同一状态机）。
-- 用户真实 profile（DSH-X）本轮之前已因升级缺依赖（node_modules 少多包）；本次只往隔离 profile 验证，尚未在真实 profile 上复核。
+- 用户真实 profile 本轮之前已因升级缺依赖（node_modules 少多包）；本次只往隔离 profile 验证，尚未在真实 profile 上复核。
 
 ## 5. 说明
 

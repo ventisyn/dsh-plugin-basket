@@ -5,8 +5,16 @@ node_modules/
 .DS_Store
 Thumbs.db
 
-# 本机特有信息（AGENTS.md 第 5 节）：只留在本机，绝不进仓库
+# 私有资料、交接与一次性运行环境
 AGENTS.local.md
+/.local/
+/.runtime/
+/.env
+/.env.*
+.credentials.yaml
+/HANDOFF*.md
+/.dsh/
+/.rc3-test/
 
-# 本地删除归档（agent 不直接删文件，见 AGENTS.md §7）
+# 本地删除归档（见 AGENTS.md §4）
 trash/

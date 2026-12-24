@@ -243,10 +243,12 @@ POST /api/basket/shutdown          { }（可空体）→ 202 { ok } ← 停掉�
 ## 开发
 
 ```sh
-npm test    # 语法检查 + 385 项离线测试，不需要 DSH 进程，也不碰真实 profile
+npm run workspace:audit    # 只读检查；追加 -- --json 可供脚本读取
+npm test                   # 自动发现源文件与离线测试，不需要 DSH 进程或真实 profile
+npm run check              # 提交前：先检查工作区，再跑全量测试
 ```
 
-分项：`restart` 54、`restart-helper` 22、`host` 85、`client` 101、`features` 18、`locale` 7、`turn-delete` 26、`session-delete` 40、`approve` 32。
+测试数量以运行结果为准。检查失败时先处理错误；提示只供核对，不会自动移动文件或停止进程。
 
 设计与取舍、与 DSH 版本的耦合点、改完的自检清单都在 [AGENTS.md](AGENTS.md)；
 路由与事件细则在 [docs/CONTRACT.md](docs/CONTRACT.md)，已经踩过的坑在 [docs/PITFALLS.md](docs/PITFALLS.md)。

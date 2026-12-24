@@ -2,7 +2,7 @@
 
 > 适配版本：在 DeepSeek Harness 0.3.0-rc.4 上验证本插件。业务代码零改动；本版唯一的代码改动是
 > `package.json` 的 `version`（→ `0.3.0-rc.4-v2.0.1`）与 `engines.dsh` 下限（`>=0.3.0-rc.3` → `>=0.3.0-rc.4`）。
-> 本轮做到验收、文档与提交为止，没有发布。
+> 本轮最初做到验收、文档与提交为止；本版随后获用户同意发布（见 §7），各节实测写于发布前。
 
 ## 1. 适配结论
 
@@ -58,3 +58,9 @@ node --check 28 个源码 / 测试文件通过
 ## 6. 说明
 
 - 隐私检查：已过。
+
+## 7. 发布后（2026-12-20）
+
+- 分支由 `0.3.0-rc.4-v2.0.1/dev` 改名为 `0.3.0-rc.4-v2.0.1` 并推送；tag `release/0.3.0-rc.4-v2.0.1` 指向 `5980d5c`；GitHub Release 已建（非 draft），默认分支切到 `0.3.0-rc.4-v2.0.1`。Z 位发布，旧分支全部保留。
+- 本机 profile 的插件依赖从 `release/0.3.0-rc.3-v2.0.0` 切到 `github:ventisyn/dsh-plugin-besket#release/0.3.0-rc.4-v2.0.1`；`node_modules` 里为实体目录，版本 `0.3.0-rc.4-v2.0.1`。
+- 发布后在 live 实例核对：`--dump-config` 0 error/warn、七行 `besket*` 全在；热重启成功（ok true、resume delivered），`GET /api/besket/restart/status` 报 `version: 0.3.0-rc.4-v2.0.1`；六条探针 200、旧前缀 404、`window.__dshBesket.features()` 六项全 `true`。

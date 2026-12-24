@@ -333,6 +333,7 @@ node test/v4-load-check.mjs <DSH 的 node_modules/.pnpm> <会话 id>   # 真实�
 - 英文祈使句、小写开头、结尾不加句号。标题 72 字符以内，细节放正文。示例：`feat(session): delete a session with its directory and workspace accounting`、`fix(turn): stop reporting internal failures as an busy agent`。
 - 一条提交只做一件事，行为改动与纯格式改动不混在同一条里。涉及删除逻辑的改动，正文补根因与验证方式，写明走了第 6 节的哪几项。
 - **改完就要提交**：每个逻辑改动验证通过后按规范及时提交，不得只把改动留在工作区。提交前用 `git status --short` 与 diff 核对只包含本轮内容，提交后确认工作区干净。
+- **用户已有改动也要提交**：发现后先看 `git diff`（已暂存部分看 `git diff --cached`），确认范围并跑验证。验证通过后原样单独提交，再处理 agent 自己的改动，禁止混入同一提交。验证失败或无法区分归属时，保留原改动并向用户说明。
 - 提交前必须通过 `npm test`。提交信息与文件内容里不出现 token、凭据、本机绝对路径、用户名、主机名、实例名与端口、私有仓库地址。
 
 ## 8. 常用命令

@@ -6,7 +6,7 @@
  *
  *   compaction/start   { compactionId, turn: null }                    ← 独立事务（轮次之间）
  *   compaction/summary { compactionId, summary, shadowedRange, shadowedSeqs, shadowedTokenCount,
- *                        provider: 'dsh-plugin-besket', model: 'turn-delete' }
+ *                        provider: 'dsh-plugin-basket', model: 'turn-delete' }
  *   user/message       替换该轮区间；source = { kind: 'compact-checkpoint', compactionId }；
  *                      内容是一句「这里有一轮对话被用户删除了」的提示
  *   compaction/end     { compactionId, turn: null }
@@ -29,14 +29,14 @@ import { randomUUID } from 'node:crypto'
 import { ERROR_CODES, ControlError, turnBracket } from './shared.mjs'
 
 /** 删除事务在 compaction/summary 上的自有标记，供识别与诊断。 */
-export const DELETION_PROVIDER = 'dsh-plugin-besket'
+export const DELETION_PROVIDER = 'dsh-plugin-basket'
 export const DELETION_MODEL = 'turn-delete'
 
 /**
- * 改名（dsh-agent-control → dsh-plugin-besket）之前写进日志的 provider。
+ * 改名之前写进日志的 provider：`dsh-plugin-besket`（v3.0.0 之前）与 `dsh-agent-control`（v2.0.0 之前）。
  * 只用于**识别**老日志，不再写入：旧会话里已经删过的轮次仍然要认得出，否则 /turns 会少报。
  */
-export const LEGACY_DELETION_PROVIDERS = ['dsh-agent-control']
+export const LEGACY_DELETION_PROVIDERS = ['dsh-plugin-besket', 'dsh-agent-control']
 
 /** 这条摘要的 provider 是不是本插件写下的（含改名前的旧值）。 */
 function isOwnDeletionProvider(provider) {

@@ -39,7 +39,7 @@ function pushLegacyTombstone(session, turn) {
     type: 'system/message',
     seq: session.seq,
     time: 0,
-    data: { turn: turn.turn, step: 0, message: { id: 'legacy-tombstone', role: 'system', content: [], source: { kind: 'system-prompt', provider: 'dsh-plugin-besket', model: 'turn-tombstone' } } },
+    data: { turn: turn.turn, step: 0, message: { id: 'legacy-tombstone', role: 'system', content: [], source: { kind: 'system-prompt', provider: 'dsh-plugin-basket', model: 'turn-tombstone' } } },
     surfaceOp: { op: 'replace', startSeq: userSeq, endSeq: assistantSeq },
     sourceEventSeqs: [userSeq, assistantSeq],
   })
@@ -96,10 +96,14 @@ test('★ 删除事务与内核手动压缩同形：start / summary / checkpoint
   assert.ok(isTurnDeletionSummary(summary))
 })
 
-test('改名兼容：旧 provider 的删除摘要仍然认作本插件的删除记录', () => {
-  assert.ok(isTurnDeletionSummary({ type: 'compaction/summary', data: { provider: 'dsh-agent-control', model: DELETION_MODEL } }))
+test('改名兼容：两代旧 provider 的删除摘要仍然认作本插件的删除记录', () => {
+  assert.equal(DELETION_PROVIDER, 'dsh-plugin-basket', '新写入的 provider 必须是当前包名')
+  for (const provider of ['dsh-plugin-besket', 'dsh-agent-control']) {
+    assert.ok(isTurnDeletionSummary({ type: 'compaction/summary', data: { provider, model: DELETION_MODEL } }), `${provider} 的旧删除摘要仍要认`)
+  }
   assert.equal(isTurnDeletionSummary({ type: 'compaction/summary', data: { provider: 'someone-else', model: DELETION_MODEL } }), false)
   assert.equal(isTurnDeletionSummary({ type: 'compaction/summary', data: { provider: 'dsh-agent-control', model: 'other' } }), false)
+  assert.equal(isTurnDeletionSummary({ type: 'compaction/summary', data: { provider: 'dsh-plugin-besket', model: 'other' } }), false)
 })
 
 test('系统提示节点不会被遮蔽', async () => {

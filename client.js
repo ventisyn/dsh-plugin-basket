@@ -1,7 +1,7 @@
 /**
- * dsh-plugin-besket — 浏览器端 bundle。
+ * dsh-plugin-basket — 浏览器端 bundle。
  *
- * 经 `window.__ModuleLoader__.load({ id: 'dsh-plugin-besket', factory })` 注册；
+ * 经 `window.__ModuleLoader__.load({ id: 'dsh-plugin-basket', factory })` 注册；
  * 不用 JSX、不 import CSS，样式只用 DSH 设计 token（`--dsw-*`）。
  *
  * 界面把破坏性操作摆到用户够得着的地方、在真正执行前问清楚，并在任务完成时提醒
@@ -12,18 +12,18 @@
  * 常量必须与 `src/shared.mjs` 保持一致（浏览器 bundle 与 host 模块不共享模块图）。
  */
 ;(function bootstrap() {
-  const PLUGIN_ID = 'dsh-plugin-besket'
+  const PLUGIN_ID = 'dsh-plugin-basket'
   const API = {
-    sessions: '/api/besket/sessions',
-    sessionDelete: '/api/besket/session/delete',
-    turns: '/api/besket/turns',
-    turnDelete: '/api/besket/turn/delete',
+    sessions: '/api/basket/sessions',
+    sessionDelete: '/api/basket/session/delete',
+    turns: '/api/basket/turns',
+    turnDelete: '/api/basket/turn/delete',
     // 热重启（契约见 docs/PLAN-hot-restart.md 3.2）。与 src/shared.mjs 的 PATHS 逐字一致。
-    restartStatus: '/api/besket/restart/status',
-    restart: '/api/besket/restart',
+    restartStatus: '/api/basket/restart/status',
+    restart: '/api/basket/restart',
     // 关闭实例：热重启之后的收尾入口（实例被启动器失去跟踪时唯一的关掉它的办法，
     // 见 docs/VERIFY-0.2.1-alpha.1-v1.1.0.md 6.10）。与 src/shared.mjs 的 PATHS 逐字一致。
-    shutdown: '/api/besket/shutdown',
+    shutdown: '/api/basket/shutdown',
   }
   /**
    * 各组件的**只读**可用性探针（与 host 的 `FEATURES` 逐字一致，见 src/shared.mjs）。
@@ -33,14 +33,14 @@
    * 客户端就不注册对应的槽位入口——**判据必须在注册之前**（已经注册的槽位无法在运行中卸载）。
    */
   const FEATURE_PROBES = {
-    session: '/api/besket/session/status',
-    turn: '/api/besket/turn/status',
+    session: '/api/basket/session/status',
+    turn: '/api/basket/turn/status',
     // 热重启复用已有的状态接口（它本来就是辅助进程的就绪探针），不再多开一条路由。
-    restart: '/api/besket/restart/status',
+    restart: '/api/basket/restart/status',
     // 提醒与花费是两个**独立开关**的行：铃声 / 系统通知归 notify、金额归 cost，各自一条只读探针。
-    notify: '/api/besket/notify/status',
-    cost: '/api/besket/cost/status',
-    approve: '/api/besket/approve/status',
+    notify: '/api/basket/notify/status',
+    cost: '/api/basket/cost/status',
+    approve: '/api/basket/approve/status',
   }
   /**
    * 探测的超时上限。
@@ -49,26 +49,26 @@
    * 已经关掉之后留下一个点了报错的按钮。探针是同源只读 GET，正常在毫秒级返回。
    */
   const FEATURE_PROBE_TIMEOUT_MS = 3000
-  const LOCALE_NS = 'besket'
+  const LOCALE_NS = 'basket'
   /** 自定义事件：按钮只派发目标，弹窗统一监听。 */
-  const REQUEST_EVENT = 'dsh-plugin-besket:request-delete'
+  const REQUEST_EVENT = 'dsh-plugin-basket:request-delete'
   /**
    * 自定义事件：请求打开「重启 DSH」确认弹窗。
    *
-   * 与删除请求同一个模式、**同一个 overlay 宿主**（`besket-dialog`）：按钮只派发意图，
+   * 与删除请求同一个模式、**同一个 overlay 宿主**（`basket-dialog`）：按钮只派发意图，
    * 宿主统一监听，所以不会出现第二个弹窗宿主或第二个 overlay 槽位注册。
    * 重启真正的状态在模块级态机里（见 `nextRestartPhase`），这个事件只负责「把弹窗叫起来」。
    */
-  const RESTART_REQUEST_EVENT = 'dsh-plugin-besket:request-restart'
+  const RESTART_REQUEST_EVENT = 'dsh-plugin-basket:request-restart'
   /**
    * 自定义事件：请求打开「关闭 DSH」确认弹窗。
    *
    * 与删除 / 重启**同一个模式、同一个 overlay 宿主**：按钮只派发意图，
    * `OverlayDialogs` 统一监听，所以 overlay 槽位永远只有一条注册。
    */
-  const SHUTDOWN_REQUEST_EVENT = 'dsh-plugin-besket:request-shutdown'
+  const SHUTDOWN_REQUEST_EVENT = 'dsh-plugin-basket:request-shutdown'
   /** 自定义事件：重启流程状态变了（设置页与浮层横幅订阅同一份状态）。 */
-  const RESTART_CHANGED_EVENT = 'dsh-plugin-besket:restart-changed'
+  const RESTART_CHANGED_EVENT = 'dsh-plugin-basket:restart-changed'
   /**
    * 自定义事件：某会话的「已删轮次」变了。
    *
@@ -77,7 +77,7 @@
    * 删除发生在这两个值之外，所以它既不重跑，也没人通知它。
    * 结果是「服务端删掉了、界面还显示着，刷新页面才对」。
    */
-  const TURNS_CHANGED_EVENT = 'dsh-plugin-besket:turns-changed'
+  const TURNS_CHANGED_EVENT = 'dsh-plugin-basket:turns-changed'
 
   /**
    * 删除一轮时，该轮各行**收起折叠**的时长。
@@ -102,7 +102,7 @@
   // 每轮花费靠 Chat 已经算好的 `turn-tail.tokenUsage`（精确的 provider 用量）乘一份价目表。
   // host 端每行各有一条只读探针，没有请求体、没有模型工具，所以这里不需要任何新的 HTTP 交互。
   //
-  // 下面这些常量与函数沿用 `observe` 作为「提醒与花费」这个统称（`__dshBesket.observe`
+  // 下面这些常量与函数沿用 `observe` 作为「提醒与花费」这个统称（`__dshBasket.observe`
   // 仍是两行共用的排障抓手）；界面上的入口、插件列表里的行与设置页的两节都按 notify / cost 分开。
   // ---------------------------------------------------------------------------
 
@@ -110,11 +110,14 @@
    * 设置存浏览器 localStorage，不进 profile、不写任何文件：插件仍然只有「会话日志」这一份
    * 持久事实。换浏览器或清掉站点数据会回到默认值；设置页里每改一项即刻生效。
    */
-  const OBSERVE_PREFS_KEY = 'dsh-plugin-besket:observe'
-  /** 改名前的 localStorage 键：只读兜底，读到旧值就继续用（下一次保存会写新键，旧键不再写）。 */
-  const LEGACY_OBSERVE_PREFS_KEYS = ['dsh-agent-control:observe']
+  const OBSERVE_PREFS_KEY = 'dsh-plugin-basket:observe'
+  /**
+   * 改名前的 localStorage 键：只读兜底，读到旧值就继续用（下一次保存会写新键，旧键不再写）。
+   * 按新旧顺序：v3.0.0 之前是 dsh-plugin-besket，v2.0.0 之前是 dsh-agent-control。
+   */
+  const LEGACY_OBSERVE_PREFS_KEYS = ['dsh-plugin-besket:observe', 'dsh-agent-control:observe']
   /** 设置变化广播：设置页与铃声监听读的是同一份模块级快照。 */
-  const OBSERVE_PREFS_EVENT = 'dsh-plugin-besket:observe-prefs'
+  const OBSERVE_PREFS_EVENT = 'dsh-plugin-basket:observe-prefs'
   /** 完成铃声的可选音效（`none` = 不响）。全部用 Web Audio 现场合成，不带任何音频资源。 */
   const OBSERVE_SOUNDS = ['chime', 'ding', 'bell', 'none']
   /** 默认设置：开铃、三音、60% 音量、所有会话的完成都提醒、显示每轮花费。 */
@@ -250,14 +253,14 @@
   }
 
   /** 设置页里那套控件与花费徽章的样式类（追加进 STYLE_CSS）。 */
-  const COST_CLASS = 'dsh-plugin-besket-cost'
-  const OBSERVE_CONTROL_CLASS = 'dsh-plugin-besket-observe-control'
-  const OBSERVE_VALUE_CLASS = 'dsh-plugin-besket-observe-value'
+  const COST_CLASS = 'dsh-plugin-basket-cost'
+  const OBSERVE_CONTROL_CLASS = 'dsh-plugin-basket-observe-control'
+  const OBSERVE_VALUE_CLASS = 'dsh-plugin-basket-observe-value'
   /** 控件旁边的辅助文案（系统通知的权限状态）：tertiary 12/18，与开关分开。 */
-  const OBSERVE_HINT_CLASS = 'dsh-plugin-besket-observe-hint'
-  const OBSERVE_SELECT_CLASS = 'dsh-plugin-besket-observe-select'
-  const OBSERVE_PRICING_CLASS = 'dsh-plugin-besket-observe-pricing'
-  const OBSERVE_TEXTAREA_CLASS = 'dsh-plugin-besket-observe-textarea'
+  const OBSERVE_HINT_CLASS = 'dsh-plugin-basket-observe-hint'
+  const OBSERVE_SELECT_CLASS = 'dsh-plugin-basket-observe-select'
+  const OBSERVE_PRICING_CLASS = 'dsh-plugin-basket-observe-pricing'
+  const OBSERVE_TEXTAREA_CLASS = 'dsh-plugin-basket-observe-textarea'
   /**
    * 开关与音量滑块。
    *
@@ -266,11 +269,11 @@
    * `_switch_1ik0f_5` 与 `_thumb_1ik0f_33` 的规则；拿不到原语时由本文件的兜底按钮渲染同样的结构。
    * 音量滑块官方没有对应控件，按官方 token 自绘轨道与圆形 thumb（不再用 accent-color 的浏览器彩色）。
    */
-  const SWITCH_CLASS = 'dsh-plugin-besket-switch'
-  const SWITCH_THUMB_CLASS = 'dsh-plugin-besket-switch-thumb'
-  const OBSERVE_RANGE_CLASS = 'dsh-plugin-besket-observe-range'
+  const SWITCH_CLASS = 'dsh-plugin-basket-switch'
+  const SWITCH_THUMB_CLASS = 'dsh-plugin-basket-switch-thumb'
+  const OBSERVE_RANGE_CLASS = 'dsh-plugin-basket-observe-range'
   /** 已填充段的比例，由 React 以行内自定义属性写进滑块。 */
-  const RANGE_FILL_VAR = '--dsh-plugin-besket-range-fill'
+  const RANGE_FILL_VAR = '--dsh-plugin-basket-range-fill'
 
   /** 模块级设置快照：第一次读时从 localStorage 解析，之后靠 `saveObservePrefs` 更新。 */
   let observePrefsCache
@@ -945,16 +948,16 @@
   const CONTROL_PHASES = [...RESTART_PHASES, ...SHUTDOWN_PHASES]
 
   const ENTRY = {
-    sessionMenu: 'besket-session-menu',
-    turnButton: 'besket-turn-delete',
-    turnMarker: 'besket-turn-marker',
-    dialog: 'besket-dialog',
-    restartSection: 'besket-restart',
+    sessionMenu: 'basket-session-menu',
+    turnButton: 'basket-turn-delete',
+    turnMarker: 'basket-turn-marker',
+    dialog: 'basket-dialog',
+    restartSection: 'basket-restart',
     // 提醒与花费（notify / cost 两个独立组件）的三个条目：每轮花费徽章 + 设置页两节。
-    turnCost: 'besket-turn-cost',
-    notifySection: 'besket-notify',
-    costSection: 'besket-cost',
-    approveSection: 'besket-approve',
+    turnCost: 'basket-turn-cost',
+    notifySection: 'basket-notify',
+    costSection: 'basket-cost',
+    approveSection: 'basket-approve',
   }
 
   /**
@@ -967,10 +970,10 @@
    * 所以走注入的样式表（见 `ensureStyles`）。
    * 正常路径不会用到它——原生行才是「与其它按钮同尺寸」的保证。
    */
-  const MENU_ITEM_CLASS = 'dsh-plugin-besket-menu-item'
-  const MENU_ITEM_ICON_CLASS = 'dsh-plugin-besket-menu-item-icon'
-  const MENU_ITEM_LABEL_CLASS = 'dsh-plugin-besket-menu-item-label'
-  const MENU_ITEM_DANGER_CLASS = 'dsh-plugin-besket-menu-item-danger'
+  const MENU_ITEM_CLASS = 'dsh-plugin-basket-menu-item'
+  const MENU_ITEM_ICON_CLASS = 'dsh-plugin-basket-menu-item-icon'
+  const MENU_ITEM_LABEL_CLASS = 'dsh-plugin-basket-menu-item-label'
+  const MENU_ITEM_DANGER_CLASS = 'dsh-plugin-basket-menu-item-danger'
 
   /**
    * 回复操作条里的图标按钮样式。
@@ -979,44 +982,44 @@
    * （28×28、内边距 6、`--dsw-radius-sm`、tertiary 色，悬停换 `interactive-bg-hover` 与 secondary 色）。
    * 悬停与禁用态是伪类，内联样式表达不了，所以注入一段带本插件前缀的样式表，见 `ensureStyles`。
    */
-  const ACTION_CLASS = 'dsh-plugin-besket-action'
-  const STYLE_TAG_ID = 'dsh-plugin-besket/styles'
+  const ACTION_CLASS = 'dsh-plugin-basket-action'
+  const STYLE_TAG_ID = 'dsh-plugin-basket/styles'
   /** 重启设置页、横幅与兜底按钮的类名（样式一律走 token，不写死颜色）。 */
-  const SECTION_CLASS = 'dsh-plugin-besket-section'
-  const HEADING_CLASS = 'dsh-plugin-besket-heading'
-  const INTRO_CLASS = 'dsh-plugin-besket-intro'
-  const ROW_CLASS = 'dsh-plugin-besket-row'
-  const ROW_MAIN_CLASS = 'dsh-plugin-besket-row-main'
-  const ROW_TITLE_CLASS = 'dsh-plugin-besket-row-title'
-  const ROW_DESC_CLASS = 'dsh-plugin-besket-row-desc'
-  const KV_CLASS = 'dsh-plugin-besket-kv'
-  const KV_KEY_CLASS = 'dsh-plugin-besket-kv-key'
-  const KV_VALUE_CLASS = 'dsh-plugin-besket-kv-value'
-  const BLOCKER_CLASS = 'dsh-plugin-besket-blocker'
-  const ACTIONS_CLASS = 'dsh-plugin-besket-actions'
-  const ERROR_CLASS = 'dsh-plugin-besket-error'
-  const HINT_CLASS = 'dsh-plugin-besket-hint'
+  const SECTION_CLASS = 'dsh-plugin-basket-section'
+  const HEADING_CLASS = 'dsh-plugin-basket-heading'
+  const INTRO_CLASS = 'dsh-plugin-basket-intro'
+  const ROW_CLASS = 'dsh-plugin-basket-row'
+  const ROW_MAIN_CLASS = 'dsh-plugin-basket-row-main'
+  const ROW_TITLE_CLASS = 'dsh-plugin-basket-row-title'
+  const ROW_DESC_CLASS = 'dsh-plugin-basket-row-desc'
+  const KV_CLASS = 'dsh-plugin-basket-kv'
+  const KV_KEY_CLASS = 'dsh-plugin-basket-kv-key'
+  const KV_VALUE_CLASS = 'dsh-plugin-basket-kv-value'
+  const BLOCKER_CLASS = 'dsh-plugin-basket-blocker'
+  const ACTIONS_CLASS = 'dsh-plugin-basket-actions'
+  const ERROR_CLASS = 'dsh-plugin-basket-error'
+  const HINT_CLASS = 'dsh-plugin-basket-hint'
   /** 危险态：就地改写原生 Button 的 primary token（见 STYLE_CSS）。 */
-  const DANGER_CLASS = 'dsh-plugin-besket-danger'
-  const FALLBACK_BUTTON_CLASS = 'dsh-plugin-besket-button'
-  const FALLBACK_BUTTON_SM_CLASS = 'dsh-plugin-besket-button-sm'
-  const FALLBACK_BUTTON_OUTLINE_CLASS = 'dsh-plugin-besket-button-outline'
-  const FALLBACK_BUTTON_GHOST_CLASS = 'dsh-plugin-besket-button-ghost'
-  const BANNER_CLASS = 'dsh-plugin-besket-banner'
-  const BANNER_CARD_CLASS = 'dsh-plugin-besket-banner-card'
-  const BANNER_TITLE_CLASS = 'dsh-plugin-besket-banner-title'
-  const BANNER_DETAIL_CLASS = 'dsh-plugin-besket-banner-detail'
+  const DANGER_CLASS = 'dsh-plugin-basket-danger'
+  const FALLBACK_BUTTON_CLASS = 'dsh-plugin-basket-button'
+  const FALLBACK_BUTTON_SM_CLASS = 'dsh-plugin-basket-button-sm'
+  const FALLBACK_BUTTON_OUTLINE_CLASS = 'dsh-plugin-basket-button-outline'
+  const FALLBACK_BUTTON_GHOST_CLASS = 'dsh-plugin-basket-button-ghost'
+  const BANNER_CLASS = 'dsh-plugin-basket-banner'
+  const BANNER_CARD_CLASS = 'dsh-plugin-basket-banner-card'
+  const BANNER_TITLE_CLASS = 'dsh-plugin-basket-banner-title'
+  const BANNER_DETAIL_CLASS = 'dsh-plugin-basket-banner-detail'
   /**
    * 信息型模态（关闭流程的「正在关闭 / 已关闭」）的内容块。
    *
    * 原生 `Modal` 走 `headless`（见 `renderShutdownInfo`），头 / 正文 / 页脚的内边距
    * 因此要自己给；度量逐条抄已装原生的 `Modal.module.css`，颜色一律走 token。
    */
-  const INFO_CONTENT_CLASS = 'dsh-plugin-besket-modal-content'
-  const INFO_HEAD_CLASS = 'dsh-plugin-besket-modal-head'
-  const INFO_TITLE_CLASS = 'dsh-plugin-besket-modal-title'
-  const INFO_BODY_CLASS = 'dsh-plugin-besket-modal-body'
-  const INFO_FOOTER_CLASS = 'dsh-plugin-besket-modal-footer'
+  const INFO_CONTENT_CLASS = 'dsh-plugin-basket-modal-content'
+  const INFO_HEAD_CLASS = 'dsh-plugin-basket-modal-head'
+  const INFO_TITLE_CLASS = 'dsh-plugin-basket-modal-title'
+  const INFO_BODY_CLASS = 'dsh-plugin-basket-modal-body'
+  const INFO_FOOTER_CLASS = 'dsh-plugin-basket-modal-footer'
   /**
    * 下拉箭头。
    *
@@ -1183,7 +1186,7 @@
     '@media (hover:hover){'
       + `.${COST_CLASS}:hover{background:var(--dsw-alias-interactive-bg-hover);`
       + 'color:var(--dsw-alias-label-tertiary)}}',
-    `.${COST_CLASS}[data-besket-turn-cost="unknown"]{opacity:.6}`,
+    `.${COST_CLASS}[data-basket-turn-cost="unknown"]{opacity:.6}`,
     // 行尾控件容器：右对齐、可折行——窄面板里宁可换行，也不把左边的说明文字压成一列。
     `.${OBSERVE_CONTROL_CLASS}{display:flex;align-items:center;gap:8px;flex:none;`
       + 'flex-wrap:wrap;justify-content:flex-end}',
@@ -1238,7 +1241,7 @@
     '@media (prefers-reduced-motion:reduce){'
       + `.${SWITCH_THUMB_CLASS}{transition:none}}`,
     // 音量滑块：官方没有对应控件，按官方 token 自绘（4px 轨道、14px 圆形 thumb、品牌色填充段）。
-    // 已填充段的比例由 React 写进行内自定义属性 `--dsh-plugin-besket-range-fill`。
+    // 已填充段的比例由 React 写进行内自定义属性 `--dsh-plugin-basket-range-fill`。
     `.${OBSERVE_RANGE_CLASS}{appearance:none;-webkit-appearance:none;box-sizing:border-box;`
       + 'width:140px;height:20px;margin:0;background:transparent;cursor:pointer}',
     `.${OBSERVE_RANGE_CLASS}:focus-visible{outline:var(--dsw-focus-ring-width) solid `
@@ -1326,7 +1329,7 @@
    *
    * 结构与状态语义都照原语：`<button type="button" role="switch" aria-checked aria-label>`
    * 里套一个 `<span>` 滑块，`onChange` 交出**新值**（不是事件）。外观来自注入的样式表
-   * （`.dsh-plugin-besket-switch*`，逐条抄官方的 `_switch_1ik0f_5` / `_thumb_1ik0f_33`）。
+   * （`.dsh-plugin-basket-switch*`，逐条抄官方的 `_switch_1ik0f_5` / `_thumb_1ik0f_33`）。
    */
   function FallbackSwitch(props) {
     const options = props ?? {}
@@ -1431,7 +1434,7 @@
               type: 'button',
               onClick: props.onConfirm,
               disabled,
-              'data-besket-confirm': '1',
+              'data-basket-confirm': '1',
               style: disabled ? { ...FALLBACK_CONFIRM_STYLE, opacity: 0.5, cursor: 'default' } : FALLBACK_CONFIRM_STYLE,
             },
             props.confirmLabel,
@@ -1549,7 +1552,7 @@
     'restart.banner.failedTitle': 'DSH 没有重启成功',
     'restart.banner.failedDetail': '120 秒内没能重新连上宿主。请手动启动 dsh web，或刷新页面重试。',
     'restart.banner.wait': '已等待',
-    'restart.banner.logHint': '日志目录：<DSH_HOME>/logs/besket-restart-*.log',
+    'restart.banner.logHint': '日志目录：<DSH_HOME>/logs/basket-restart-*.log',
     'restart.dialog.title': '重启 DSH？',
     'restart.dialog.body': '重启会中断正在运行的任务与后台作业（含终端与后台任务），重启期间页面会短暂不可用；恢复后页面会自己重新连上，不需要重新登录。',
     'restart.dialog.ack': '我明白重启会中断正在运行的任务',
@@ -1754,7 +1757,7 @@
     'restart.banner.failedTitle': 'DSH did not come back',
     'restart.banner.failedDetail': 'The host did not answer within 120 seconds. Start dsh web manually, or refresh the page to retry.',
     'restart.banner.wait': 'waited',
-    'restart.banner.logHint': 'Log directory: <DSH_HOME>/logs/besket-restart-*.log',
+    'restart.banner.logHint': 'Log directory: <DSH_HOME>/logs/basket-restart-*.log',
     'restart.dialog.title': 'Restart DSH?',
     'restart.dialog.body': 'A restart interrupts running tasks and background jobs (terminals and background work). The page is briefly unavailable during the restart and reconnects on its own afterwards — no need to sign in again.',
     'restart.dialog.ack': 'I understand a restart interrupts running tasks',
@@ -1915,7 +1918,7 @@ let clientCtx
   /**
    * 这次探测到的组件开关：`true` / `false`，**还没探到是 `null`**（按「不可用」用）。
    *
-   * 排障抓手 `window.__dshBesket.features()` 读的就是它的只读快照。
+   * 排障抓手 `window.__dshBasket.features()` 读的就是它的只读快照。
    */
   const featureAvailability = { session: null, turn: null, restart: null, notify: null, cost: null, approve: null }
   /** 五个探针的合集：只探一次，`apply` 与排障抓手读的是同一份结果。 */
@@ -2705,7 +2708,7 @@ let clientCtx
     try {
       const payload = await callHost(API.restart, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-dsh-plugin-besket': '1' },
+        headers: { 'content-type': 'application/json', 'x-dsh-plugin-basket': '1' },
         // 用户点按钮本身就是授权（计划 3.4），所以不带 force（强制重启属 M5，未做）。
         body: JSON.stringify({ reason: translate('restart.uiReason') }),
       })
@@ -2746,8 +2749,8 @@ let clientCtx
     try {
       await callHost(API.shutdown, {
         method: 'POST',
-        // 与 POST /restart 同一道可信校验（`x-dsh-plugin-besket: 1` 是同源之外的第二种凭据）。
-        headers: { 'content-type': 'application/json', 'x-dsh-plugin-besket': '1' },
+        // 与 POST /restart 同一道可信校验（`x-dsh-plugin-basket: 1` 是同源之外的第二种凭据）。
+        headers: { 'content-type': 'application/json', 'x-dsh-plugin-basket': '1' },
         body: JSON.stringify({}),
       })
       dispatchRestart({ type: 'shutdown-accepted', at: Date.now() })
@@ -3187,7 +3190,7 @@ let clientCtx
       if (turn === undefined) return null
       return react.createElement('span', {
         ref,
-        'data-besket-deleted-turn': String(turn),
+        'data-basket-deleted-turn': String(turn),
         hidden: true,
       })
     }
@@ -3630,7 +3633,7 @@ let clientCtx
       const detail = describeTurnCost(result)
       return react.createElement('span', {
         className: COST_CLASS,
-        'data-besket-turn-cost': result.known ? 'known' : 'unknown',
+        'data-basket-turn-cost': result.known ? 'known' : 'unknown',
         title: detail,
         'aria-label': detail,
       }, result.known ? formatCost(result.cost, result.currency) : translate('cost.unknownShort'))
@@ -3910,9 +3913,9 @@ let clientCtx
     /**
      * 设置页「自动审批」一节（approve 行）。
      *
-     * 状态读 host 的 `GET /api/besket/approve/status`（同时也是这一行的可用性探针），
-     * 总开关走 `POST /api/besket/approve/config`。其余规则（白名单 / 拒绝 / 阈值）在
-     * `$DSH_HOME/besket/approval/config.json` 里热改。
+     * 状态读 host 的 `GET /api/basket/approve/status`（同时也是这一行的可用性探针），
+     * 总开关走 `POST /api/basket/approve/config`。其余规则（白名单 / 拒绝 / 阈值）在
+     * `$DSH_HOME/basket/approval/config.json` 里热改。
      */
     const ApproveSection = () => {
       const t = translate
@@ -3922,7 +3925,7 @@ let clientCtx
 
       const load = useCallback(async () => {
         try {
-          const response = await fetch('/api/besket/approve/status', { method: 'GET', cache: 'no-store' })
+          const response = await fetch('/api/basket/approve/status', { method: 'GET', cache: 'no-store' })
           const payload = await response.json()
           if (payload?.ok === true) {
             setGate(payload)
@@ -3940,9 +3943,9 @@ let clientCtx
       const toggle = async (next) => {
         setBusy(true)
         try {
-          const response = await fetch('/api/besket/approve/config', {
+          const response = await fetch('/api/basket/approve/config', {
             method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-dsh-plugin-besket': '1' },
+            headers: { 'content-type': 'application/json', 'x-dsh-plugin-basket': '1' },
             body: JSON.stringify({ enabled: next === true }),
           })
           const payload = await response.json()
@@ -4301,13 +4304,13 @@ let clientCtx
     const restoreAll = () => {
       for (const element of [...hidden]) {
         // 归属已经被别人接管（或已经清掉）就交还给对方处理。
-        if (element.dataset.besketTurn !== String(turn)) {
+        if (element.dataset.basketTurn !== String(turn)) {
           hidden.delete(element)
           continue
         }
         cancelRowFade(element)
         element.hidden = false
-        delete element.dataset.besketTurn
+        delete element.dataset.basketTurn
         hidden.delete(element)
       }
     }
@@ -4322,12 +4325,12 @@ let clientCtx
     const newlyHidden = []
     for (const element of scope.querySelectorAll(`[data-chat-turn="${turn}"]`)) {
       // 同一行可能同时属于别的记账，别抢别人的标记。
-      if (element.dataset.besketTurn !== undefined) {
+      if (element.dataset.basketTurn !== undefined) {
         hidden.add(element)
         continue
       }
       if (hidden.has(element)) continue
-      element.dataset.besketTurn = String(turn)
+      element.dataset.basketTurn = String(turn)
       hidden.add(element)
       newlyHidden.push(element)
     }
@@ -4389,7 +4392,7 @@ let clientCtx
    * @param {number} turn 轮次号，用于每一步重新核对归属。
    */
   function startCollapse(rows, turn) {
-    const usable = rows.filter((element) => element.dataset.besketTurn === String(turn))
+    const usable = rows.filter((element) => element.dataset.basketTurn === String(turn))
     if (usable.length === 0) return
     const animated = !prefersReducedMotion()
       && typeof window.requestAnimationFrame === 'function'
@@ -4437,7 +4440,7 @@ let clientCtx
     window.requestAnimationFrame(() => {
       for (const item of measured) {
         const { element, delay, total, height, computed } = item
-        if (element.dataset.besketTurn !== String(turn)) continue
+        if (element.dataset.basketTurn !== String(turn)) continue
         // 第 2 步：写目标值，过渡由此触发。
         element.style.height = `${height}px`
         element.style.opacity = computed.opacity
@@ -4448,7 +4451,7 @@ let clientCtx
         // 下一帧（过渡起点确立后）再压到 0。
         window.requestAnimationFrame(() => {
           if (!collapsingRows.has(element)) return
-          if (element.dataset.besketTurn !== String(turn)) return
+          if (element.dataset.basketTurn !== String(turn)) return
           element.style.height = '0px'
           element.style.opacity = '0'
           element.style.marginTop = '0px'
@@ -4458,7 +4461,7 @@ let clientCtx
         })
         const timer = window.setTimeout(() => {
           if (!collapsingRows.has(element)) return
-          if (element.dataset.besketTurn !== String(turn)) return
+          if (element.dataset.basketTurn !== String(turn)) return
           hideRow(element)
         }, total)
         collapsingRows.set(element, (collapsingRows.get(element) ?? []).concat(timer))
@@ -4521,13 +4524,13 @@ let clientCtx
     const menus = typeof ctx.get === 'function' ? ctx.get('contextMenus') : undefined
     if (menus === undefined || menus === null || typeof menus.register !== 'function') return
     ctx.effect(() => menus.register({
-      id: 'besket.session-delete',
+      id: 'basket.session-delete',
       target: 'session',
       order: 700,
       resolve: (target) => [{
-        id: 'besket-delete-session',
+        id: 'basket-delete-session',
         label: translate('menu.deleteSession'),
-        icon: { key: 'besket.delete' },
+        icon: { key: 'basket.delete' },
         danger: true,
         separatorBefore: true,
         afterContent: true,
@@ -4537,7 +4540,7 @@ let clientCtx
           title: target?.displayTitle || target?.sessionId,
         }),
       }],
-    }), 'besket: 会话菜单删除项')
+    }), 'basket: 会话菜单删除项')
   }
 
   /**
@@ -4562,7 +4565,7 @@ let clientCtx
       // contextMenu.icon 是 keyed 槽位，key 对应贡献里的 icon.key。
       ctx.slots.inject('contextMenu.icon', () => ctx.slots.register({
         name: 'contextMenu.icon',
-        key: 'besket.delete',
+        key: 'basket.delete',
       }, IconTrashOutlineRegular))
     }
 
@@ -4700,7 +4703,7 @@ let clientCtx
 
   // 排障用抓手：出问题时可以在浏览器控制台确认「注册成功了吗、用的是原生原语还是兜底」；
   // `restart` 那组还能手动推进态机（离线测试也用它）。
-  window.__dshBesket = {
+  window.__dshBasket = {
     id: PLUGIN_ID,
     apply,
     fallbacks: {

@@ -1660,7 +1660,7 @@
     'cost.pricing.invalid': '这不是合法的 JSON 对象，没有保存。',
     'approve.sectionLabel': '自动授权',
     'approve.title': '自动授权',
-    'approve.intro': '会话的权限预设选「自动授权」时，沙箱越界申请先交给判定模型评估：可回补的自动放行，删除 / 凭据 / 远程 / 系统 / 批量这五类永远转人工确认。人工确认过的同一操作会慢慢学会自动放行。',
+    'approve.intro': '选中「自动授权」后，判定模型会收到本轮任务、工具参数和申请理由。只有确有必要、权限范围最小且风险低的操作才会单次放行。涉及删除、凭据、远程、系统、批量操作或无法判断时，仍由你确认。',
     'approve.enabled.title': '启用自动授权门控',
     'approve.enabled.desc': '关掉后，即使会话选了「自动授权」预设，所有越界申请也都走人工审批。',
     'approve.preset.ok': '预设已就绪：可以在会话的权限下拉里选「自动授权」。',
@@ -1670,8 +1670,8 @@
     'approve.judge.source.session-default': '跟随会话默认模型',
     'approve.judge.source.config.json': '配置钉死',
     'approve.judge.source.fallback': '兜底',
-    'approve.threshold': '人工确认达到该次数后学习',
-    'approve.rules': '规则（白名单 / 拒绝）',
+    'approve.threshold': '提供历史参考所需的确认次数',
+    'approve.rules': '规则（供参考 / 转人工）',
     'approve.loadFailed': '读不到自动授权的状态',
     'approve.saveFailed': '无法确认保存结果',
     'error.REQUEST_TIMEOUT': '请求超时，请先刷新确认操作结果。',
@@ -1866,7 +1866,7 @@
     'cost.pricing.invalid': 'That is not a valid JSON object, so nothing was saved.',
     'approve.sectionLabel': 'Auto-authorization',
     'approve.title': 'Auto-authorization',
-    'approve.intro': 'With Auto-authorization selected, a model reviews requests to go beyond the sandbox. It can allow reversible operations and learn from your confirmations. Deletions, credential access, remote actions, system changes and bulk operations always require your confirmation.',
+    'approve.intro': 'With Auto-authorization selected, the judge model receives the current task, tool arguments and reason. It grants one-time access only for necessary, minimally scoped, low-risk actions. Deletions, credentials, remote actions, system changes, bulk operations and uncertain cases still need your confirmation.',
     'approve.enabled.title': 'Enable auto-authorization',
     'approve.enabled.desc': 'When off, all requests to go beyond the sandbox require your confirmation, even with Auto-authorization selected.',
     'approve.preset.ok': 'Preset ready: choose “Auto-authorization” in the session permission menu.',
@@ -1876,8 +1876,8 @@
     'approve.judge.source.session-default': 'follow session default',
     'approve.judge.source.config.json': 'pinned in config',
     'approve.judge.source.fallback': 'fallback',
-    'approve.threshold': 'Confirmations before learning',
-    'approve.rules': 'Rules (allow / deny)',
+    'approve.threshold': 'Confirmations before sharing a history hint',
+    'approve.rules': 'Rules (hint / manual review)',
     'approve.loadFailed': 'Could not read the auto-authorization status',
     'approve.saveFailed': 'Could not confirm save',
     'error.REQUEST_TIMEOUT': 'Request timed out. Refresh to check the result first.',
@@ -4511,12 +4511,109 @@ let clientCtx
     await probeFeatures()
     registerSlots(ctx, components(React))
     if (isFeatureAvailable('session')) registerSessionMenu(ctx)
+    if (isFeatureAvailable('approve') && typeof document !== 'undefined' && document.body) {
+      ctx.inject(['remote', 'remote.permissionPresets', 'connection', 'locale'], (sub) => {
+        sub.effect(() => attachApproveGlyph(sub), 'basket: 自动授权预设图标')
+      })
+    }
     // 铃声运行时只在 notify 组件可用时才装：那一行被关掉 = 不订阅、不响铃，与「关掉就什么都不做」
     // 这条语义一致（见 docs/CONTRACT.md 第 6 节）。音频解锁不注册任何东西，只是等第一次手势。
     // 花费那一行没有运行时：徽章由槽位渲染，探不到就不注册（见 registerSlots）。
     if (isFeatureAvailable('notify')) {
       armAudioUnlock()
       attachCompletionAlerts(ctx)
+    }
+  }
+
+  /**
+   * rc.5 权限槽为单占，PermissionSelect 不开放图标表，也不把预设 id 放在 DOM 上。
+   * 只为目录中名称唯一的 auto-approve 补装饰；按本地化的无障碍名称认出权限按钮，
+   * 再用 CSS 锚点配对它的 portal。已有图标就跳过，不接管选择、确认和焦点。
+   * @param {any} ctx - 权限目录与语言服务就绪后的上下文。
+   * @returns {() => void} 撤销标记、样式和订阅。
+   */
+  function attachApproveGlyph(ctx) {
+    const mode = ctx.locale.bind('permission.access')
+    const trigger = 'span[style*="--dsh-menu-trigger-"] > button[aria-label]'
+    const menu = '[role="menu"][data-anchor-side="top"]'
+    const marker = 'data-basket-approve-glyph'
+    const style = document.createElement('style')
+    const shield = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.3 14 3.6V7c0 3.6-2.6 6.2-6 7.7C4.6 13.2 2 10.6 2 7V3.6Z"/><path d="m5.2 7.8 1.9 1.9 3.8-4"/></svg>'
+    style.textContent = `
+      [${marker}]::before {
+        content: ''; flex: none; width: 16px; height: 16px; background: currentColor;
+        mask: url("data:image/svg+xml,${encodeURIComponent(shield)}") center / contain no-repeat;
+      }
+      [${marker}="item"]::before { width: 14px; height: 14px; color: var(--dsw-alias-menu-icon, currentColor); }
+      @container (max-width: 460px) { [${marker}="trigger"] > span:first-child { display: none; } }
+    `
+    document.head.append(style)
+    let label
+    let epoch = 0
+    const marked = new Set()
+    function sync() {
+      for (const node of marked) node.removeAttribute(marker)
+      marked.clear()
+      if (!label) return
+      const anchors = new Set()
+      for (const button of document.querySelectorAll(trigger)) {
+        const name = button.textContent
+        const anchor = button.parentElement.style.anchorName
+        if (!anchor?.startsWith('--dsh-menu-trigger-') || button.getAttribute('aria-label') !== mode('mode', { name })) continue
+        anchors.add(anchor)
+        if (name === label && button.children.length === 2 && button.firstElementChild.textContent === label) {
+          button.setAttribute(marker, 'trigger')
+          marked.add(button)
+        }
+      }
+      for (const panel of document.querySelectorAll(menu)) {
+        if (!anchors.has(panel.style.positionAnchor)) continue
+        for (const row of panel.querySelectorAll('button[role="menuitem"]')) {
+          if (row.firstElementChild?.textContent !== label || row.textContent !== label) continue
+          row.setAttribute(marker, 'item')
+          marked.add(row)
+        }
+      }
+    }
+    // 流式正文变化不应反复扫描整页。宿主换选项时会更新 aria-label，菜单通常整块挂载。
+    const relevant = `${trigger}, ${menu}`
+    const observer = new MutationObserver((records) => {
+      if (records.some(({ target, addedNodes, removedNodes }) => target.closest(relevant)
+        || [...addedNodes, ...removedNodes].some((node) => node.matches?.(relevant) || node.querySelector?.(relevant)))) sync()
+    })
+    const generation = ctx.get('connection').generation
+    async function refresh() {
+      const request = ++epoch
+      observer.disconnect()
+      label = undefined
+      sync()
+      if (!generation.getSnapshot()) return
+      try {
+        const { options } = await ctx.remote.permissionPresets.catalog()
+        if (request !== epoch) return
+        // 与宿主对自定义短横线名称的展示规则一致。
+        const names = options.map(({ name }) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)
+          ? name.replace(/(^|-)(.)/g, (_, dash, first) => (dash ? ' ' : '') + first.toUpperCase()) : name)
+        const name = names[options.findIndex(({ value }) => value === 'auto-approve')]
+        if (!name || names.indexOf(name) !== names.lastIndexOf(name)) return
+        label = name
+        observer.observe(document.body, { subtree: true, childList: true, attributeFilter: ['aria-label', 'role'] })
+        sync()
+      } catch {
+        // 目录暂不可读时保持原生外观，等重连或下次目录更新。
+      }
+    }
+    const offCatalog = ctx.remote.$on('permission-presets/catalog-changed', refresh)
+    const offConnection = generation.subscribe(refresh)
+    void refresh()
+    return () => {
+      ++epoch
+      offCatalog()
+      offConnection()
+      observer.disconnect()
+      label = undefined
+      sync()
+      style.remove()
     }
   }
 

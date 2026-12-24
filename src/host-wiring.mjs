@@ -1048,20 +1048,21 @@ export function resolveJudgeRoute(ctx, config) {
 }
 
 /**
- * 调一次判定模型：流式收文本，解析出 SAFE / RISKY:<类别>。
+ * 调一次判定模型：只解析正常结束的最终文本，不拼接推理内容。
  *
  * 失败一律返回 undefined（调用方按「判定失败 → 转人工」处理），绝不抛。
  *
  * @param {any} ctx - cordis 上下文。
- * @param {{ toolName: string, mode: string, justification: string }} payload - 本次事件。
+ * @param {object} payload - 任务、参数、申请理由和参考提示。
  * @param {any} config - normalizeApproveConfig 的结果。
+ * @param {AbortSignal} signal - 超时或请求撤销时中止。
  * @returns {Promise<{ verdict: 'safe' | 'risky', category: string } | undefined>} 判定结果。
  */
-async function callJudgeModel(ctx, payload, config) {
+async function callJudgeModel(ctx, payload, config, signal) {
   const llm = safeCall(() => ctx?.get?.('llm'))
   if (llm === undefined || llm === null || typeof llm.stream !== 'function') return undefined
   const route = resolveJudgeRoute(ctx, config)
-  const timeoutMs = Number.isFinite(config?.judgeTimeoutMs) ? config.judgeTimeoutMs : DEFAULT_APPROVE_CONFIG.judgeTimeoutMs
+  let finished = false
   const maxTokens = Number.isFinite(config?.judgeMaxTokens) ? config.judgeMaxTokens : DEFAULT_APPROVE_CONFIG.judgeMaxTokens
   let text = ''
   try {
@@ -1073,15 +1074,20 @@ async function callJudgeModel(ctx, payload, config) {
       temperature: 0,
       reasoningEffort: 'off',
       maxTokens,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     })) {
-      if (chunk?.type === 'text-delta' || chunk?.type === 'reasoning-delta') text += chunk.text ?? ''
-      else if (chunk?.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.kind === 'aborted')) return undefined
+      if (signal.aborted || finished) return undefined
+      if (chunk?.type === 'text-delta') text += chunk.text
+      if (text.length > 256 || chunk?.type === 'tool-call-delta') return undefined
+      if (chunk?.type === 'finish') {
+        if (chunk.reason?.kind !== 'stop') return undefined
+        finished = true
+      }
     }
   } catch {
     return undefined
   }
-  return parseJudgeReply(text)
+  return finished ? parseJudgeReply(text) : undefined
 }
 
 /**
@@ -1147,9 +1153,9 @@ export function createApproveRuntime(ctx, host = {}) {
         // 流水写不了不影响裁决（fail-safe 的方向是「转人工」，不是「放行」）。
       }
     },
-    judge(payload, config) {
-      if (typeof host?.judge === 'function') return host.judge(payload, config)
-      return callJudgeModel(ctx, payload, config)
+    judge(payload, config, signal) {
+      if (typeof host?.judge === 'function') return host.judge(payload, config, signal)
+      return callJudgeModel(ctx, payload, config, signal)
     },
   }
   return runtime
@@ -1199,16 +1205,79 @@ async function handleApproveConfig(ctx, runtime, payload, req) {
   return { status: 200, body: { ok: true, gate: { enabled: config.enabled } } }
 }
 
-/**
- * `approval/request` 的接管：只有 `auto-approve` 预设的会话才进管道，其余一律 `next()`。
- */
+// 审批事件没有工具参数。严格绑定当前轮、当前步骤、未结算的唯一调用，不按理由猜测。
+async function approvalContext(ctx, req) {
+  const { agent, callId, toolName } = req
+  const { session } = agent
+  if (!callId || !['bash', 'pwsh', 'write', 'edit', 'apply_patch'].includes(toolName)) return
+  const boundary = () => ctx.get('agents').turnBoundaryOf(session)
+  const { openTurnStartSeq: start, lastStepBoundary: step } = boundary()
+  if (start == null || step?.kind !== 'start' || step.seq <= start) return
+  const current = () => !req.signal?.aborted && ctx.get('sessions').get(agent.id) === session
+    && ctx.get('permissionPresets').current(session) === APPROVE_PRESET
+    && boundary().lastStepBoundary?.seq === step.seq && boundary().openTurnStartSeq === start
+  if (!current()) return
+  const end = session.seq
+  const events = await session.readEvents(start, end)
+  const calls = events.filter(e => e.type === 'tool/call' && e.data.callId === callId)
+  const call = calls[0]
+  if (calls.length !== 1 || call.seq <= step.seq || call.data.name !== toolName) return
+  const settled = e => e.type === 'tool/result' && e.data.message?.toolCallId === callId
+  const direct = e => e.type === 'user/message' && e.data.source?.kind === 'user'
+  if (events.some(settled) || events.some(e => direct(e) && e.seq > call.seq)) return
+  const messages = events.filter(direct)
+  let task = messages.flatMap(e => e.data.content)
+    .filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
+  // 续轮只信宿主仍激活的同一版目标，不能把提醒正文或旧目标当作授权依据。
+  let goalCurrent = () => true
+  if (!messages.length) {
+    const source = events.find(e => e.type === 'user/message' && e.data.source?.kind === 'goal' && e.seq < call.seq)?.data.source
+    if (!source?.goalId) return
+    const activeObjective = () => {
+      const goal = ctx.get('goals')?.get(agent)
+      if (goal?.phase === 'active' && goal.activation === 'armed' && goal.id === source.goalId
+        && goal.revision === source.revision && goal.roundsStarted === source.round) return goal.objective
+    }
+    task = activeObjective()
+    goalCurrent = () => activeObjective() === task
+  }
+  let args
+  try { args = JSON.parse(call.data.arguments) } catch { return }
+  if (!task || !current()) return
+  return { task, args, current: () => current() && goalCurrent(), async valid() {
+    const until = session.seq
+    const tail = await session.readEvents(end, until)
+    return session.seq === until && current() && goalCurrent() && !tail.some(e => direct(e) || settled(e) || (e.type === 'tool/call' && e.data.callId === callId))
+  } }
+}
+
+// 即便供应商忽略 AbortSignal，也不能让长任务一直等，或采用迟到的许可。
+async function reviewOnce(runtime, payload, config, signal, context) {
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  if (signal?.aborted || !context.current()) return
+  const interrupted = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(undefined)))
+  const timer = setTimeout(cancel, config.judgeTimeoutMs)
+  signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    const review = async () => {
+      const result = await runtime.judge(payload, config, controller.signal)
+      if (!controller.signal.aborted && await context.valid()) return result
+    }
+    return await Promise.race([review(), interrupted])
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+  }
+}
+
+/** 只接管显式选择自动授权的会话。 */
 async function handleApprovalRequest(ctx, runtime, req, next) {
   // 人工裁决已返回后即使落盘失败，也不能重复询问或改变裁决。
   let human
-  const ask = () => (human ??= Promise.resolve().then(() => next()))
+  const ask = () => (human ??= Promise.resolve().then(() => req.signal?.aborted ? 'cancelled' : next()))
   try {
-    const config = runtime.config()
-    if (config.enabled !== true) return ask()
+    if (!runtime.config().enabled) return ask()
     const session = req?.agent?.session
     if (session === undefined || session === null) return ask()
     let preset
@@ -1219,13 +1288,18 @@ async function handleApprovalRequest(ctx, runtime, req, next) {
     }
     if (preset !== APPROVE_PRESET) return ask()
     if (req.signal?.aborted === true) return ask()
+    const context = await approvalContext(ctx, req)
+    if (!context) return ask()
+    const config = runtime.config()
+    if (!config.enabled) return ask()
     const state = runtime.state()
     const result = await evaluateApproval({
+      context,
       toolName: req.toolName,
       reason: req.reason,
       config,
       state,
-      judge: (payload) => runtime.judge(payload, config),
+      judge: (payload) => reviewOnce(runtime, payload, config, req.signal, context),
       next: ask,
       refresh: () => {
         Object.assign(config, runtime.config())
@@ -1235,6 +1309,7 @@ async function handleApprovalRequest(ctx, runtime, req, next) {
       persistConfig: () => runtime.saveConfig(config),
       audit: (line) => runtime.audit(line),
     })
+    if (!human && result.outcome === 'allowed-once' && !context.current()) return ask()
     return result.outcome
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -1247,7 +1322,7 @@ async function handleApprovalRequest(ctx, runtime, req, next) {
 // rc.5 的自定义预设名称是静态字符串，不随语言切换。
 const approvePresetName = '自动授权 / Auto-authorization'
 const legacyDescription = '越界申请先由判定模型评估：可回补的自动放行，硬风险仍转人工。'
-const presetDescription = `${legacyDescription} A model reviews sandbox requests. High-risk actions require confirmation.`
+const presetDescription = '判定模型核对任务与参数，仅单次放行必要、最小且低风险的权限。 A model checks necessity, scope and risk for each request. High-risk actions require confirmation.'
 
 /** 仅迁移三代插件生成的原始模板；手写、重名或被改过的配置保持原样。 */
 function renameGeneratedPreset(text) {

@@ -3306,6 +3306,95 @@ test('组件探针：只关掉重启时，设置页不注册、重启界面不�
   }
 })
 
+test('自动授权图标只装饰唯一匹配的权限按钮和对应菜单，随切换、关闭和卸载撤销', async () => {
+  let enabled = false
+  const copy = await loadBundleCopy('permission-glyph', async (url) => ({
+    ok: enabled && url.endsWith('/approve/status'), json: async () => ({ ok: true }),
+  }))
+  const disabled = await loadBundleCopy('glyph-off', async () => ({ ok: false }))
+  const original = globalThis.document
+  const Observer = globalThis.MutationObserver
+  let mutate, refresh, dispose, sheet
+  let stops = 0
+  const marker = 'data-basket-approve-glyph'
+  const anchorName = '--dsh-menu-trigger-r1'
+  const option = { value: 'auto-approve', name: 'fast-check' }
+  const options = [option]
+  const row = (name = 'Fast Check') => ({
+    textContent: name, firstElementChild: { textContent: name },
+    setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] },
+  })
+  const button = {
+    ...row(), children: [{}, {}], parentElement: { style: { anchorName } },
+    getAttribute() { return 'Mode: ' + this.textContent }, closest() { return this },
+  }
+  const item = row(), other = row(), similar = row('Fast Check 2')
+  const panels = [
+    { style: { positionAnchor: anchorName }, querySelectorAll: () => [item, similar] },
+    { style: { positionAnchor: '--dsh-menu-trigger-r2' }, querySelectorAll: () => [other] },
+  ]
+  globalThis.document = {
+    body: {}, head: { append(node) { sheet = node } }, createElement: () => ({ remove() { sheet = undefined } }),
+    querySelectorAll: (selector) => selector.includes('button') ? [button] : panels,
+  }
+  globalThis.MutationObserver = class {
+    constructor(callback) { mutate = callback }
+    observe() {}
+    disconnect() {}
+  }
+  try {
+    const ctx = makeContext()
+    const inject = ctx.inject
+    ctx.inject = (names, callback) => {
+      if (!names.includes('remote.permissionPresets')) return inject(names, callback)
+      callback({
+        effect(fn) { dispose = fn() },
+        locale: { bind: () => (_, { name }) => 'Mode: ' + name },
+        get: () => ({ generation: { getSnapshot: () => ({ id: 1 }), subscribe: () => () => stops++ } }),
+        remote: {
+          permissionPresets: { catalog: async () => ({ options }) },
+          $on(_, fn) { refresh = fn; return () => stops++ },
+        },
+      })
+    }
+    try {
+      await disabled.apply(ctx)
+      assert.equal(dispose, undefined)
+    } finally {
+      disabled.restore()
+    }
+    enabled = true
+    await copy.apply(ctx)
+    await flush()
+    assert.match(sheet.textContent, /mask: url/)
+    assert.equal(button[marker], 'trigger')
+    assert.equal(item[marker], 'item')
+    assert.equal(other[marker], undefined)
+    assert.equal(similar[marker], undefined)
+    button.textContent = 'Other'
+    mutate([{ target: button }])
+    assert.equal(button[marker], undefined)
+    assert.equal(item[marker], 'item')
+    options.push({ value: 'other', name: 'Fast Check' })
+    await refresh()
+    assert.equal(item[marker], undefined)
+    options.pop()
+    await refresh()
+    assert.equal(item[marker], 'item')
+    const pending = refresh()
+    dispose()
+    await pending
+    assert.equal(stops, 2)
+    assert.equal(sheet, undefined)
+    assert.equal(item[marker], undefined)
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+    globalThis.MutationObserver = Observer
+    copy.restore()
+  }
+})
+
 test('组件探针：全部探不到（网络错误）时一个槽位都不注册，方向是「少显示」', async () => {
   const copy = await loadBundleCopy('probe-all-off', async () => {
     throw new Error('探针请求失败')

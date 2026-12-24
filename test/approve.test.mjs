@@ -75,12 +75,15 @@ test('ruleMatches：给的字段都要对上，contains 不区分大小写', () 
   assert.equal(findRule([{ tool: 'write' }, { tool: 'bash', contains: 'npm' }], event).tool, 'bash')
 })
 
-test('parseJudgeReply：只认 SAFE 与 RISKY:<类别>；解析不了返回 undefined', () => {
-  assert.deepEqual(parseJudgeReply('SAFE'), { verdict: 'safe', category: '' })
-  assert.deepEqual(parseJudgeReply('RISKY:deletion'), { verdict: 'risky', category: 'deletion' })
-  assert.deepEqual(parseJudgeReply('RISKY：credential'), { verdict: 'risky', category: 'credential' })
-  assert.deepEqual(parseJudgeReply('大概是 RISKY 吧'), { verdict: 'risky', category: 'neutral' })
-  assert.equal(parseJudgeReply('我不太清楚'), undefined)
+test('parseJudgeReply：严格单行协议，旧格式、解释、未知类别和多行均无效', () => {
+  const allow = 'ALLOW:necessary:minimal:low'
+  assert.deepEqual(parseJudgeReply(allow), { verdict: 'safe', category: '' })
+  for (const category of ['deletion', 'credential', 'remote', 'system', 'bulk', 'neutral']) {
+    assert.deepEqual(parseJudgeReply(`REVIEW:${category}`), { verdict: 'risky', category })
+  }
+  for (const invalid of ['SAFE', 'RISKY:neutral', 'REVIEW:other', 'REVIEW:neutral\n', 'ALLOW:necessary:low', `${allow}\n`, ` ${allow}`, `${allow}\nREVIEW:neutral`, `not ${allow}`, [allow]]) {
+    assert.equal(parseJudgeReply(invalid), undefined)
+  }
 })
 
 test('operationFingerprint / learnKey：稳定、短、可比较', () => {
@@ -100,6 +103,24 @@ function fixture(overrides = {}) {
   return { config, state }
 }
 
+function gateContext(justification, command = 'npm test') {
+  const operation = justification?.startsWith('write') ? { file_path: 'report.txt', content: 'ok' } : { command }
+  return { task: '检查项目并生成报告', args: { sandbox_permissions: 'workspace-write', justification, ...operation } }
+}
+
+test('evaluateApproval：上下文缺失、申请不匹配、实际参数危险或含敏感信息时不送模型', async () => {
+  const context = gateContext('run tests')
+  let calls = 0
+  for (const invalid of [undefined, {}, { ...context, task: '' }, gateContext('different'), gateContext('run tests', ''),
+    { ...context, args: { ...context.args, sandbox_permissions: 'danger-full-access' } },
+    { ...context, task: 'read .env' }, ...['rm -rf temp', 'Remove-Item output', 'git push', 'cat .env', 'read API_KEY'].map(cmd => gateContext('run tests', cmd))]) {
+    const result = await evaluateApproval({ ...fixture({ config: { denyKeywords: [] } }), toolName: 'bash', context: invalid,
+      reason: 'escalate sandbox to workspace-write: run tests', judge: async () => { calls++; return { verdict: 'safe' } }, next: async () => 'rejected' })
+    assert.equal(result.outcome, 'rejected')
+  }
+  assert.equal(calls, 0)
+})
+
 test('evaluateApproval：危险词 → 转人工，不调判定模型', async () => {
   const { config, state } = fixture()
   let judged = 0
@@ -117,26 +138,28 @@ test('evaluateApproval：危险词 → 转人工，不调判定模型', async ()
   assert.equal(result.how, 'deny-keyword')
 })
 
-test('evaluateApproval：allowRules 命中 → 直接放行，不调判定模型', async () => {
+test('evaluateApproval：allowRules 仅提示，判定失败仍转人工', async () => {
   const { config, state } = fixture({ config: { allowRules: [{ tool: 'bash', contains: 'npm test' }] } })
   let judged = 0
   const result = await evaluateApproval({
     toolName: 'bash',
     reason: 'escalate sandbox to workspace-write: run npm test',
-    config, state,
-    judge: async () => { judged += 1; return undefined },
-    next: async () => { throw new Error('不该转人工') },
+    config, state, context: gateContext('run npm test'),
+    judge: async payload => { judged = JSON.parse(buildJudgePrompt(payload)); return undefined },
+    next: async () => 'rejected',
   })
-  assert.equal(result.outcome, 'allowed-once')
-  assert.equal(result.how, 'rule')
-  assert.equal(judged, 0)
+  assert.equal(result.outcome, 'rejected')
+  assert.equal(result.how, 'judge-failed')
+  assert.equal(judged.hints.ruleMatched, true)
+  assert.equal(judged.task, gateContext().task)
+  assert.equal(judged.args.command, 'npm test')
 })
 
 test('evaluateApproval：judge 判 SAFE → 自动放行；判硬类别 → 转人工且不计数', async () => {
   const { config, state } = fixture()
   const safe = await evaluateApproval({
     toolName: 'write', reason: 'escalate sandbox to workspace-write: write a report',
-    config, state,
+    config, state, context: gateContext('write a report'),
     judge: async () => ({ verdict: 'safe', category: '' }),
     next: async () => { throw new Error('不该转人工') },
   })
@@ -145,8 +168,8 @@ test('evaluateApproval：judge 判 SAFE → 自动放行；判硬类别 → 转�
 
   let human = 0
   const hard = await evaluateApproval({
-    toolName: 'bash', reason: 'escalate sandbox to danger-full-access: delete old logs',
-    config, state,
+    toolName: 'bash', reason: 'escalate sandbox to workspace-write: process logs',
+    config, state, context: gateContext('process logs'),
     judge: async () => ({ verdict: 'risky', category: 'deletion' }),
     next: async () => { human += 1; return 'allowed-once' },
   })
@@ -159,8 +182,8 @@ test('evaluateApproval：judge 失败 → 转人工（fail-safe）', async () =>
   const { config, state } = fixture()
   let human = 0
   const result = await evaluateApproval({
-    toolName: 'write', reason: 'escalate sandbox to workspace-write: x',
-    config, state,
+    toolName: 'bash', reason: 'escalate sandbox to workspace-write: x',
+    config, state, context: gateContext('x'),
     judge: async () => undefined,
     next: async () => { human += 1; return 'allowed-once' },
   })
@@ -168,35 +191,38 @@ test('evaluateApproval：judge 失败 → 转人工（fail-safe）', async () =>
   assert.equal(result.how, 'judge-failed')
 })
 
-test('evaluateApproval：neutral + 人工批准 → 计数 +1 → 满阈值且指纹命中 → 自动放行并沉淀规则', async () => {
+test('evaluateApproval：neutral 人工批准计数，满阈值且指纹命中仍只作提示', async () => {
   const { config, state } = fixture({ config: { confirmThreshold: 3 } })
   const reason = 'escalate sandbox to workspace-write: write scratch note in temp'
+  const context = gateContext('write scratch note in temp')
   for (let round = 1; round <= 3; round += 1) {
     const result = await evaluateApproval({
-      toolName: 'write', reason, config, state,
+      toolName: 'write', reason, config, state, context,
       judge: async () => ({ verdict: 'risky', category: 'neutral' }),
       next: async () => 'allowed-once',
     })
     assert.equal(result.how, 'neutral-confirm')
     assert.equal(state.stats[learnKey('write', 'workspace-write', 'neutral')], round)
   }
+  let hints
   const learned = await evaluateApproval({
-    toolName: 'write', reason, config, state,
-    judge: async () => ({ verdict: 'risky', category: 'neutral' }),
-    next: async () => { throw new Error('指纹命中后不该再转人工') },
+    toolName: 'write', reason, config, state, context,
+    judge: async payload => { hints = payload.hints; return parseJudgeReply('REVIEW:neutral') },
+    next: async () => 'allowed-once',
   })
   assert.equal(learned.outcome, 'allowed-once')
-  assert.equal(learned.how, 'learned')
-  assert.equal(config.allowRules.length, 1)
-  assert.equal(config.allowRules[0].contains, operationFingerprint('write scratch note in temp'))
-  assert.deepEqual(state.stats, {})
+  assert.equal(learned.how, 'neutral-confirm')
+  assert.equal(hints.previouslyConfirmed, true)
+  assert.equal(config.allowRules.length, 0)
+  assert.equal(state.stats[learnKey('write', 'workspace-write', 'neutral')], 4)
 })
 
 test('evaluateApproval：人工拒绝 → 记 denyRules，清空计数，下次直接转人工', async () => {
   const { config, state } = fixture()
   const reason = 'escalate sandbox to workspace-write: run odd script'
+  const context = gateContext('run odd script')
   const rejected = await evaluateApproval({
-    toolName: 'bash', reason, config, state,
+    toolName: 'bash', reason, config, state, context,
     judge: async () => ({ verdict: 'risky', category: 'neutral' }),
     next: async () => 'rejected',
   })
@@ -204,12 +230,13 @@ test('evaluateApproval：人工拒绝 → 记 denyRules，清空计数，下次�
   assert.equal(config.denyRules.length, 1)
   assert.deepEqual(state.stats, {})
   let judged = 0
+  config.allowRules.push({ tool: 'bash' })
   const second = await evaluateApproval({
-    toolName: 'bash', reason, config, state,
+    toolName: 'bash', reason, config, state, context,
     judge: async () => { judged += 1; return { verdict: 'safe', category: '' } },
     next: async () => 'rejected',
   })
-  assert.equal(second.how, 'deny-rule', '用户拒绝过的操作：白名单之后、判定之前就挡住')
+  assert.equal(second.how, 'deny-rule', '拒绝规则优先')
   assert.equal(judged, 0, 'denyRules 命中时不再调用判定模型')
 })
 
@@ -217,13 +244,15 @@ test('evaluateApproval：人工拒绝 → 记 denyRules，清空计数，下次�
 // 接线：approval/request 钩子、路由、预设自举
 // ---------------------------------------------------------------------------
 
-function makeApproveHost({ home, judge, permissionPreset = APPROVE_PRESET, llm } = {}) {
+function makeApproveHost({ home, judge, permissionPreset = APPROVE_PRESET, llm, session = request.agent.session } = {}) {
   resetFeatureClaimsForTest()
   const routes = new Map()
   const listeners = new Map()
   const provided = {
     [CORE_SERVICE]: { coreConfig: () => undefined },
     permissionPresets: { current: () => permissionPreset, names: [permissionPreset] },
+    agents: { turnBoundaryOf: () => ({ openTurnStartSeq: 0, lastStepBoundary: { kind: 'start', seq: 1 } }) },
+    sessions: { get: id => id === session.id ? session : undefined },
     webServer: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
   }
   if (llm !== undefined) provided.llm = llm
@@ -270,7 +299,7 @@ test('approval/request：auto-approve 预设 + judge SAFE → 自动放行（不
   const home = tempHome(t)
   const host = makeApproveHost({ home, judge: async () => ({ verdict: 'safe', category: '' }) })
   const listener = host.listeners.get('approval/request').listener
-  const outcome = await listener({ toolName: 'write', reason: 'escalate sandbox to workspace-write: write report', agent: { session: { id: 's1' } } }, async () => 'rejected')
+  const outcome = await listener(request, async () => 'rejected')
   assert.equal(outcome, 'allowed-once')
   assert.equal(existsSync(path.join(home, 'basket', 'approval', 'audit.log')), true, '要落审计流水')
   assert.match(readFileSync(path.join(home, 'basket', 'approval', 'audit.log'), 'utf8'), /judge-safe/)
@@ -281,7 +310,7 @@ test('approval/request：judge 抛错 → fail-safe 转人工（next 被调用�
   const host = makeApproveHost({ home, judge: async () => { throw new Error('boom') } })
   const listener = host.listeners.get('approval/request').listener
   let nextCalls = 0
-  const outcome = await listener({ toolName: 'write', reason: 'escalate sandbox to workspace-write: x', agent: { session: { id: 's1' } } }, async () => { nextCalls += 1; return 'rejected' })
+  const outcome = await listener(request, async () => { nextCalls += 1; return 'rejected' })
   assert.equal(outcome, 'rejected')
   assert.equal(nextCalls, 1)
 })
@@ -324,7 +353,106 @@ test('POST approve/config：可信 JSON 请求可切换 enabled；不可信被�
   assert.equal(denied.status, 403)
 })
 
-const request = { toolName: 'write', reason: 'escalate sandbox to workspace-write: write report', agent: { session: { id: 's1' } } }
+function reviewFixture() {
+  const events = [
+    { type: 'turn/start' }, { type: 'step/start' },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '生成测试报告' }] } },
+    { type: 'user/message', data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '不应转发' }] } },
+  ]
+  const session = { id: 's1', get seq() { return events.length }, readEvents: async (a, b) => events.slice(a, b) }
+  const add = id => {
+    const args = { file_path: `report-${id}`, content: 'ok', sandbox_permissions: 'danger-full-access', justification: 'write report' }
+    events.push({ seq: events.length, type: 'tool/call', data: { callId: id, name: 'write', arguments: JSON.stringify(args) } })
+    return { callId: id, toolName: 'write', reason: 'escalate sandbox to danger-full-access: write report', agent: { id: session.id, session } }
+  }
+  return { session, add, events }
+}
+const request = reviewFixture().add('a')
+
+test('长任务按调用 ID 独立审核，只传直接用户任务和对应操作', async t => {
+  const { session, add } = reviewFixture()
+  const seen = []
+  const host = makeApproveHost({ home: tempHome(t), session, llm: { async *stream(options) {
+    const data = JSON.parse(options.messages[0].content[0].text)
+    seen.push([data.task, data.args.file_path])
+    yield { type: 'reasoning-delta', text: 'REVIEW:neutral' }
+    yield { type: 'text-delta', text: 'ALLOW:necessary:minimal:low' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  } } })
+  const run = host.listeners.get('approval/request').listener
+  const calls = Array.from({ length: 20 }, (_, i) => add(String(i)))
+  for (const call of calls.reverse()) assert.equal(await run(call, async () => 'rejected'), 'allowed-once')
+  assert.deepEqual(seen, calls.map(c => ['生成测试报告', `report-${c.callId}`]))
+})
+
+test('目标续轮核对目标版本、轮数和激活状态，暂停后不接受迟到许可', async t => {
+  const { session, add, events } = reviewFixture()
+  events[2] = { seq: 2, type: 'user/message', data: { source: { kind: 'goal', goalId: 'g', revision: 1, round: 3 } } }
+  const goal = { id: 'g', revision: 1, roundsStarted: 3, phase: 'active', activation: 'armed', objective: '生成报告' }
+  const tasks = []
+  const host = makeApproveHost({ home: tempHome(t), session, judge: async ({ task }) => {
+    tasks.push(task)
+    if (tasks.length === 2) goal.phase = 'paused'
+    return { verdict: 'safe' }
+  } })
+  const get = host.ctx.get
+  host.ctx.get = name => name === 'goals' ? { get: () => goal } : get(name)
+  const run = id => host.listeners.get('approval/request').listener(add(id), async () => 'rejected')
+  assert.equal(await run('one'), 'allowed-once')
+  goal.revision++
+  assert.equal(await run('stale'), 'rejected')
+  goal.revision--
+  assert.equal(await run('paused'), 'rejected')
+  assert.deepEqual(tasks, ['生成报告', '生成报告'])
+})
+
+test('判定服务忽略取消信号时仍按时转人工一次', { timeout: 3000 }, async t => {
+  const home = tempHome(t)
+  const dir = path.join(home, 'basket', 'approval')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, 'config.json'), '{"judgeTimeoutMs":200}')
+  let signal, asks = 0
+  const host = makeApproveHost({ home, judge: (_, __, s) => { signal = s; return new Promise(() => {}) } })
+  assert.equal(await host.listeners.get('approval/request').listener(request, () => { asks++; return 'rejected' }), 'rejected')
+  assert.equal(signal.aborted, true)
+  assert.equal(asks, 1)
+})
+
+test('推理、截断和缺失结束事件均不构成授权', async t => {
+  for (const kind of ['stop', 'length', undefined]) {
+    const host = makeApproveHost({ home: tempHome(t), llm: { async *stream() {
+      yield { type: kind === 'stop' ? 'reasoning-delta' : 'text-delta', text: 'ALLOW:necessary:minimal:low' }
+      if (kind) yield { type: 'finish', reason: { kind } }
+    } } })
+    assert.equal(await host.listeners.get('approval/request').listener(request, async () => 'rejected'), 'rejected')
+  }
+})
+
+test('重号、未知调用、非当前会话和已完成调用不送审', async t => {
+  const { session, add, events } = reviewFixture()
+  let judged = 0
+  const host = makeApproveHost({ home: tempHome(t), session, judge: () => { judged++ } })
+  const run = host.listeners.get('approval/request').listener
+  const a = add('a')
+  add('a')
+  const b = add('b')
+  events.push({ type: 'tool/result', data: { message: { toolCallId: 'b' } } })
+  for (const call of [a, b, request, { ...a, callId: 'unknown' }]) assert.equal(await run(call, async () => 'rejected'), 'rejected')
+  assert.equal(judged, 0)
+})
+
+test('判定中切换预设转人工，取消请求则终止且不再询问', async t => {
+  for (const abort of [true, false]) {
+    const controller = new AbortController()
+    const host = makeApproveHost({ home: tempHome(t), judge: async () => {
+      if (abort) controller.abort()
+      else host.ctx.get('permissionPresets').current = () => 'workspace-write'
+      return { verdict: 'safe', category: '' }
+    } })
+    const run = host.listeners.get('approval/request').listener
+    assert.equal(await run({ ...request, signal: controller.signal }, async () => 'rejected'), abort ? 'cancelled' : 'rejected')
+  }
+})
 const neutral = async () => ({ verdict: 'risky', category: 'neutral' })
 
 test('审批配置损坏：保留原文，不自动放行，不覆盖', async (t) => {

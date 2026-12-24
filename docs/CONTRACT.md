@@ -238,7 +238,9 @@ dsh plugin --profile <profile 名> remove <占用了同名槽位的插件>
 - 行：`basket-approve`（模块 `dsh-plugin-basket/approve` → `src/approve-plugin.mjs`）。
 - 钩子：`ctx.on('approval/request', handler, { prepend: true })`。**只有 `permissionPresets.current(session) === 'auto-approve'`** 才接管；否则 `next()`。
 - 纯逻辑：`src/approve-gate.mjs`（`normalizeApproveConfig` / `parseEscalationReason` / `evaluateApproval` / `parseJudgeReply` …）。
-- 管道顺序：`denyKeywords` → `allowRules` → `denyRules` → judge（`SAFE` / `RISKY:<cat>`）→ 硬类别（deletion/credential/remote/system/bulk，永远人工）→ neutral 计数学习。
+- 限本地 bash/pwsh/write/edit/apply_patch。按当前活会话、轮、步骤与唯一未结算 `callId` 读取 `tool/call` 实参，核对模式、理由。任务来自本轮直接用户文本；目标续轮仅接受同 ID、版本、轮数的 active/armed 目标。
+- 先查危险词、敏感内容和拒绝规则。旧 `allowRules` 和 `neutral` 确认记录仅作提示。判定流须正常 stop，最终文本精确为 `ALLOW:necessary:minimal:low` 才可单次批准；`REVIEW:<类别>` 转人工，deletion/credential/remote/system/bulk 不参与学习。取消返回 `cancelled`，等待期间复核预设和调用有效性。
+- rc.5 权限控件无图标扩展点，客户端按预设目录唯一名称、无障碍标签和菜单锚点加盾牌勾装饰，不替换宿主控件。目录不可用或结构不匹配时保留原样。
 - fail-safe：judge 超时/失败/不可解析/异常 → `next()`。
 - 数据目录：`$DSH_HOME/basket/approval/` → `config.json` / `learning.json` / `audit.log`。`config.json` 热读（每次请求读盘）。
 - 缺文件使用默认值；读取失败或检测到损坏时保留原文，审批转人工。等待模型或人工返回后重读配置和学习数据，再决定是否放行或合并学习记录。各 JSON 文件分别用同目录临时文件替换，不提供跨文件事务或跨进程锁。

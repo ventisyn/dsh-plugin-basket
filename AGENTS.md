@@ -213,14 +213,14 @@ POST /api/basket/shutdown            # {} → 202，只有界面入口，没有�
 **只有会话当前权限预设是 `auto-approve`** 时才接管，其余一律 `next()`。纯逻辑在 `src/approve-gate.mjs`（可离线测），
 接线是 host-wiring 的 `applyApproveFeature`，行入口 `src/approve-plugin.mjs`。
 
-- 管道：`denyKeywords` → `allowRules` → `denyRules` → 判定模型（`SAFE` / `RISKY:<类别>`）→ 硬类别 → 学习（`neutral` 计数）。
+- 管道：绑定当前任务和实际调用 → 本地风险与拒绝规则 → 判定模型（`ALLOW:necessary:minimal:low` / `REVIEW:<类别>`）→ 复核后仅放行本次或转人工。
 - 硬类别 `deletion` / `credential` / `remote` / `system` / `bulk` **永远转人工**，不计数、不学习。
 - fail-safe：判定超时 / 失败 / 输出解析不了 / 任何异常 → `next()` 交还人工。
-- 学习：人工批准 `neutral` 每次计数 +1；到 `confirmThreshold`（默认 3）且理由指纹一致 → 自动放行并沉淀 `allowRules`；
+- 学习：人工批准 `neutral` 每次计数 +1；到 `confirmThreshold`（默认 3）且理由指纹一致时与旧 `allowRules` 一样仅供参考；
   被拒 → 加 `denyRules`（带指纹，命中即在判定之前转人工）。
 - 数据在 `$DSH_HOME/basket/approval/`：`config.json`（规则，每次请求读盘 = 热改）/ `learning.json` / `audit.log`。
 - 判定模型：`config.json` 的 `judgeModel`（`provider/model` 钉死；空 = 跟随 `agentDefaultModel.currentSelection()`；
-  再兜底 `deepseek-official/deepseek-flash`），走 `ctx.llm.stream`，`AbortSignal.timeout(judgeTimeoutMs)`。
+  再兜底 `deepseek-official/deepseek-flash`），走 `ctx.llm.stream`，`AbortController` 配合超时竞速。
 - 预设自举：`ensureApprovePreset(ctx)` 用 `profileContext.patchPath`；patch 里**没有** `permission` 行才追加 presets 块
   （含默认的两个预设，因为 `config` 是整行替换）。已经有一块 `permission` 行 → `manual-required`，不碰。写完要重启才生效。
 - 路由：`GET /api/basket/approve/status`（探针 + 状态摘要）、`POST /api/basket/approve/config`（只认 `{ enabled: boolean }`，
@@ -298,14 +298,14 @@ POST /api/basket/shutdown            # {} → 202，只有界面入口，没有�
 ## 6. 测试与验收
 
 ```sh
-npm test                                                          # node --check + 365 项离线测试
+npm test                                                          # node --check + 385 项离线测试
 npm run log:inspect -- <会话 id>                                   # 只读诊断器（3.6）
 node test/v4-load-check.mjs <DSH 的 node_modules/.pnpm> <会话 id>   # 真实加载校验器复核（不进 npm test）
 ```
 
 离线测试不碰真实 profile：会话删除的文件操作全在 `os.tmpdir()` 的临时目录，热重启与关闭实例的测试注入假 spawn/appExit。
 
-⚠️ 受限沙箱里 `node --test` 要为每个测试文件 spawn 子进程并走管道，会报 `Error: spawn EPERM`、九个文件全 ✖。那是沙箱边界，不是测试失败。改为逐个直跑：`restart` 54、`restart-helper` 22、`host` 85、`client` 95、`features` 18、`locale` 5、`turn-delete` 26、`session-delete` 40、`approve` 20，合计 365 项（`node test/<文件>.test.mjs`）。改了 `test/` 就同步改这里与 README 的「开发」一节。
+⚠️ 受限沙箱里 `node --test` 要为每个测试文件 spawn 子进程并走管道，会报 `Error: spawn EPERM`、九个文件全 ✖。那是沙箱边界，不是测试失败。改为逐个直跑：`restart` 54、`restart-helper` 22、`host` 85、`client` 101、`features` 18、`locale` 7、`turn-delete` 26、`session-delete` 40、`approve` 32，合计 385 项（`node test/<文件>.test.mjs`）。改了 `test/` 就同步改这里与 README 的「开发」一节。
 
 只通过语法检查不算完成。改完按顺序实测：
 

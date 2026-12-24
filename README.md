@@ -143,10 +143,11 @@ DeepSeek Harness（DSH）插件：把三件会改变实例现状的**破坏性�
 
 只有 `approve` 那一行（`dsh-plugin-basket/approve`）可用时才出现。它挂在 DSH 的 `approval/request` 瀑布最前面：**只有会话的权限预设是「自动授权 / Auto-authorization」（`auto-approve`）时才接管**，其余情况原样交回下游（人工审批）。
 
-- **管道**：危险词（`denyKeywords`）→ 白名单 `allowRules` → `denyRules` → 判定模型（`SAFE` / `RISKY:<类别>`）→ 硬类别 → 学习。
+- **使用**：在权限菜单选择带盾牌勾的「自动授权」。会话仍以工作区写入权限运行。遇到本地命令或文件工具的沙箱申请时，插件核对本轮任务、调用 ID 和具体操作。只有必要、权限范围最小且低风险时，才自动批准这一次。自动续轮还会核对活动目标和版本。
+- **送审内容**：判定模型会收到任务文本、实际工具参数（可能包括文件正文）、申请模式、理由和历史提示，不是整段会话。插件先筛查常见敏感信息、危险操作和拒绝规则；筛查不能保证识别所有敏感内容。涉及保密材料时请先确认判定模型可信，或关闭自动授权。
 - **硬类别永远转人工**：`deletion` / `credential` / `remote` / `system` / `bulk`（不计数、不学习）。
 - **fail-safe**：判定调用超时 / 失败 / 输出解析不了 / 任何异常，一律 `next()` 交回人工。
-- **学习**：judge 判 `neutral` 的人工确认每批准一次计 1 次；达到 `confirmThreshold`（默认 3）且操作指纹（理由文本归一化）一致 → 自动放行并沉淀为一条 `allowRules`。被拒 → 追加 `denyRules`（带指纹），此后直接转人工。
+- **历史参考**：`neutral` 经人工批准达到 `confirmThreshold`（默认 3）且理由指纹匹配时，会给模型一条提示。历史确认和旧 `allowRules` 都不能跳过审核。人工拒绝产生的 `denyRules` 仍会让匹配项直接转人工。
 - **数据**在 `$DSH_HOME/basket/approval/`：`config.json`（规则，热改）、`learning.json`（计数与样本）、`audit.log`（决策流水）。
 - **预设自举**：启动时如果 profile 的 `cordis.patch.yml` 里没有 `permission` 行，就补一块带 `auto-approve` 的 presets 表（默认两个预设一起重述）；已有 `permission` 行但缺少该预设时不自动追加，只记一条警告。写完要**重启**才能在权限下拉里看到「自动授权 / Auto-authorization」。DSH 的自定义预设使用固定双语名称和说明，不随界面语言切换。升级时只更新可识别的插件旧默认名称和说明，不覆盖自定义文案。
 - **设置页「自动授权」一节**：显示判定模型 / 阈值 / 规则数 / 预设是否就绪，并有一个总开关（`POST /api/basket/approve/config` → `config.json` 的 `enabled`）。
@@ -242,8 +243,10 @@ POST /api/basket/shutdown          { }（可空体）→ 202 { ok } ← 停掉�
 ## 开发
 
 ```sh
-npm test    # 语法检查 + 365 项离线测试，不需要 DSH 进程，也不碰真实 profile
+npm test    # 语法检查 + 385 项离线测试，不需要 DSH 进程，也不碰真实 profile
 ```
+
+分项：`restart` 54、`restart-helper` 22、`host` 85、`client` 101、`features` 18、`locale` 7、`turn-delete` 26、`session-delete` 40、`approve` 32。
 
 设计与取舍、与 DSH 版本的耦合点、改完的自检清单都在 [AGENTS.md](AGENTS.md)；
 路由与事件细则在 [docs/CONTRACT.md](docs/CONTRACT.md)，已经踩过的坑在 [docs/PITFALLS.md](docs/PITFALLS.md)。

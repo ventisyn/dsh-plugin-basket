@@ -2,8 +2,7 @@
  * `basket-approve` 行：自动授权门控。
  *
  * 挂在 `approval/request` 瀑布的最前面：只有会话当前权限预设是 `auto-approve` 时才接管。
- * 管道：危险词 DENY → 白名单 allowRules → 判定模型（SAFE / RISKY:<类别>）→ 硬类别转人工
- * → denyRules → 学习（人工确认过的同一操作）。任何异常都返回 `next()`（fail-safe）。
+ * 核对实际任务与调用、过滤本地风险及拒绝规则，再逐次送审。历史仅供参考，异常转人工。
  *
  * 这一行与其余组件一样依赖本体服务 `basketCore`；主行被关掉时它停在 pending。
  * host 端会用 `profileContext.patchPath` 把 `auto-approve` 预设补进 profile 的

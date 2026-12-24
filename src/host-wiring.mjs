@@ -1398,7 +1398,10 @@ export function ensureApprovePreset(ctx) {
     '',
   ].join('\n')
   try {
-    writeApprovalText(patchPath, text.endsWith('\n') ? text + block : text + '\n' + block, text)
+    // 新建 Web 模板的根是空数组，不能在它后面再追加块序列。
+    const root = text.replace(/#[^\r\n]*/g, '').trim()
+    const base = /^\[ *\]$/.test(root) ? text.replace(/^[ \t\uFEFF]*\[ *\]/m, '') : text
+    writeApprovalText(patchPath, base.endsWith('\n') ? base + block : base + '\n' + block, text)
   } catch {
     return { status: 'unavailable', patchPath }
   }

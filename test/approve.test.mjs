@@ -532,7 +532,12 @@ test('ensureApprovePreset：没有 permission 行时补写 presets 块；第二�
   const ctx = { get: (name) => (name === 'profileContext' ? { patchPath: patch } : undefined) }
   const first = ensureApprovePreset(ctx)
   assert.equal(first.status, 'written')
+  const original = readFileSync(patch, 'utf8')
+  assert.match(original, /^- id: ui-settings-general/)
+  writeFileSync(patch, '# Web template\r\n[]\r\n')
+  assert.equal(ensureApprovePreset(ctx).status, 'written')
   const text = readFileSync(patch, 'utf8')
+  assert.match(text, /^# Web template\s+# ──/)
   assert.match(text, /auto-approve:\n        sandbox: workspace-write\n        approval: ask\n        name: 自动授权 \/ Auto-authorization\n/)
   assert.match(text, /id: permission/)
   assert.equal(ensureApprovePreset(ctx).status, 'present')

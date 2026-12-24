@@ -2,7 +2,8 @@
  * 自动审批门控（approve）的离线测试：纯逻辑、approval/request 钩子、路由、预设自举。
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -299,11 +300,9 @@ test('GET approve/status：ok/enabled + gate 摘要 + presetReady', async (t) =>
   assert.equal(body.presetReady, true)
 })
 
-test('POST approve/config：可信 JSON 请求可切换 enabled；不可信被拒', async (t) => {
-  const home = tempHome(t)
-  const host = makeApproveHost({ home })
+function configCaller(host) {
   const route = host.routes.get(PATHS.approveConfig)
-  const call = async (payload, headers) => {
+  return async (payload, headers = { origin: 'http://127.0.0.1:3080' }) => {
     const req = Readable.from([Buffer.from(JSON.stringify(payload))])
     req.method = 'POST'; req.url = PATHS.approveConfig
     req.headers = { host: '127.0.0.1:3080', 'content-type': 'application/json', ...headers }
@@ -311,13 +310,91 @@ test('POST approve/config：可信 JSON 请求可切换 enabled；不可信被�
     await route.handler(req, { writeHead: (c) => { status = c }, end: (b) => { text = b } })
     return { status, body: JSON.parse(text) }
   }
-  const allowed = await call({ enabled: false }, { origin: 'http://127.0.0.1:3080' })
+}
+
+test('POST approve/config：可信 JSON 请求可切换 enabled；不可信被拒', async (t) => {
+  const home = tempHome(t)
+  const call = configCaller(makeApproveHost({ home }))
+  const allowed = await call({ enabled: false })
   assert.equal(allowed.status, 200)
   assert.equal(allowed.body.gate.enabled, false)
   const config = JSON.parse(readFileSync(path.join(home, 'basket', 'approval', 'config.json'), 'utf8'))
   assert.equal(config.enabled, false)
   const denied = await call({ enabled: true }, { origin: 'http://evil.example' })
   assert.equal(denied.status, 403)
+})
+
+const request = { toolName: 'write', reason: 'escalate sandbox to workspace-write: write report', agent: { session: { id: 's1' } } }
+const neutral = async () => ({ verdict: 'risky', category: 'neutral' })
+
+test('审批配置损坏：保留原文，不自动放行，不覆盖', async (t) => {
+  const home = tempHome(t)
+  const host = makeApproveHost({ home, judge: async () => ({ verdict: 'safe' }) })
+  const dir = path.join(home, 'basket', 'approval')
+  mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, 'config.json')
+  for (const data of ['{', 'null', '[]', '{"enabled":"false"}', '{"denyRules":false}']) {
+    writeFileSync(file, data)
+    assert.equal(await host.listeners.get('approval/request').listener(request, async () => 'rejected'), 'rejected')
+    const result = await configCaller(host)({ enabled: true })
+    assert.equal(result.status, 500)
+    assert.equal(result.body.error.code, 'APPROVAL_STORAGE_FAILED')
+    assert.equal(readFileSync(file, 'utf8'), data)
+  }
+})
+
+test('替换失败：旧配置完整、无临时文件，人工裁决不重复', async (t) => {
+  const home = tempHome(t)
+  const host = makeApproveHost({ home, judge: neutral })
+  const call = configCaller(host)
+  const dir = path.join(home, 'basket', 'approval')
+  assert.equal((await call({ enabled: true })).status, 200)
+  const read = () => readFileSync(path.join(dir, 'config.json'), 'utf8')
+  const before = read()
+  const rename = fs.renameSync
+  try {
+    fs.renameSync = (from, to) => {
+      if (path.dirname(to) === dir) throw Object.assign(new Error(), { code: 'EIO' })
+      return rename(from, to)
+    }
+    syncBuiltinESMExports()
+    const result = await call({ enabled: false })
+    assert.equal(result.status, 500)
+    assert.equal(result.body.ok, false)
+    let calls = 0
+    const outcome = await host.listeners.get('approval/request').listener(request, async () => { calls++; return 'allowed-once' })
+    assert.equal(outcome, 'allowed-once')
+    assert.equal(calls, 1)
+    assert.match(readFileSync(path.join(dir, 'audit.log'), 'utf8'), /learning.json.*EIO/)
+    assert.equal(read(), before)
+    assert.ok(!fs.readdirSync(dir).some(name => name.endsWith('.tmp')))
+  } finally {
+    fs.renameSync = rename
+    syncBuiltinESMExports()
+  }
+})
+
+test('并发审批合并计数，等待人工时关闭开关不会被拒绝规则覆盖', async (t) => {
+  const home = tempHome(t)
+  const host = makeApproveHost({ home, judge: neutral })
+  const run = host.listeners.get('approval/request').listener
+  const read = name => JSON.parse(readFileSync(path.join(home, 'basket', 'approval', name), 'utf8'))
+  await Promise.all([1, 2].map(() => run(request, async () => 'allowed-once')))
+  assert.deepEqual(Object.values(read('learning.json').stats), [2])
+  await run(request, async () => {
+    assert.equal((await configCaller(host)({ enabled: false })).status, 200)
+    return 'rejected'
+  })
+  assert.equal(read('config.json').enabled, false)
+  assert.equal(read('config.json').denyRules.length, 1)
+})
+
+test('判定期间关闭门控，迟到的 SAFE 必须转人工', async (t) => {
+  const host = makeApproveHost({ home: tempHome(t), judge: async () => {
+    await configCaller(host)({ enabled: false })
+    return { verdict: 'safe' }
+  } })
+  assert.equal(await host.listeners.get('approval/request').listener(request, async () => 'rejected'), 'rejected')
 })
 
 test('ensureApprovePreset：没有 permission 行时补写 presets 块；第二次是 present；已有 permission 行时不碰', (t) => {

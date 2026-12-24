@@ -256,7 +256,7 @@
   const COST_CLASS = 'dsh-plugin-basket-cost'
   const OBSERVE_CONTROL_CLASS = 'dsh-plugin-basket-observe-control'
   const OBSERVE_VALUE_CLASS = 'dsh-plugin-basket-observe-value'
-  /** 控件旁边的辅助文案（系统通知的权限状态）：tertiary 12/18，与开关分开。 */
+  /** 控件旁边的辅助文案（系统通知的权限状态）：secondary 12/18，与开关分开。 */
   const OBSERVE_HINT_CLASS = 'dsh-plugin-basket-observe-hint'
   const OBSERVE_SELECT_CLASS = 'dsh-plugin-basket-observe-select'
   const OBSERVE_PRICING_CLASS = 'dsh-plugin-basket-observe-pricing'
@@ -329,7 +329,7 @@
 
   /** 当前生效的价目表：内置表 + 设置里的自定义覆盖（按 `provider/model` 整条覆盖）。 */
   function observePricingTable() {
-    const table = {}
+    const table = Object.create(null)
     // 模型级内置表（美元，无峰谷）：同一个价同时当高峰与空闲价。
     for (const [key, band] of Object.entries(BUILTIN_MODEL_PRICING)) {
       table[key] = { currency: 'USD', peak: { ...band }, offPeak: { ...band } }
@@ -347,7 +347,7 @@
       }
       table[key] = {
         currency: typeof entry.currency === 'string' ? entry.currency : base.currency,
-        // 允许只写一份扁平单价：它同时当高峰价用，空闲价沿用基表。
+        // 扁平单价同时用于峰谷，缺失字段各自回退到对应时段的基表。
         peak: normalizePriceBand(entry.peak ?? entry, base.peak),
         offPeak: normalizePriceBand(entry.offPeak ?? entry, base.offPeak),
       }
@@ -359,7 +359,7 @@
    * 查一条路由对应的价格条目。顺序：
    *   1. `provider/model` 精确（自家 provider 的 DeepSeek 峰谷表、用户的精确覆盖）；
    *   2. 归一化后的模型名精确（`anthropic/claude-opus-5.5` → `claude-opus-5-5`）；
-   *   3. 模型名前缀匹配（`gpt-5-chat` 落到 `gpt-5`，`claude-opus-5-5-20260101` 已在第 2 步归一化命中）。
+   *   3. 只认明确的家族别名，不按截断名或未知版本猜价。
    *
    * @param {Record<string, any>} table - 合并后的价目表。
    * @param {string} provider - 路由的 provider 名。
@@ -371,13 +371,9 @@
     if (table[exactKey] !== undefined) return { key: exactKey, entry: table[exactKey], matched: 'exact' }
     const normalized = normalizeModelId(model)
     if (normalized === '') return undefined
-    if (table[normalized] !== undefined) return { key: normalized, entry: table[normalized], matched: 'model' }
-    // 前缀匹配只在内置模型表里做：用户表与 provider 表都是精确键，按前缀猜会误配。
-    const candidates = Object.keys(BUILTIN_MODEL_PRICING)
-      .filter((key) => normalized.startsWith(key) || key.startsWith(normalized))
-    if (candidates.length === 0) return undefined
-    candidates.sort((a, b) => b.length - a.length)
-    const key = candidates[0]
+    if (Object.hasOwn(table, normalized)) return { key: normalized, entry: table[normalized], matched: 'model' }
+    if (normalized !== 'gpt-5-chat') return undefined
+    const key = 'gpt-5'
     if (table[key] === undefined) return undefined
     return { key, entry: table[key], matched: 'prefix' }
   }
@@ -1063,9 +1059,9 @@
       + 'margin-bottom:8px;color:var(--dsw-alias-label-primary)}',
     // 逐字对齐原生 PluginsSettingsSection.module.css 的 .heading / .intro（连行高都不另设）。
     `.${HEADING_CLASS}{margin:0;font-size:18px;font-weight:600}`,
-    `.${INTRO_CLASS}{margin:0;font-size:13px;color:var(--dsw-alias-label-tertiary)}`,
+    `.${INTRO_CLASS}{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary)}`,
     // 逐条抄 PreferenceRow.module.css 的 .row / .rowText / .title / .desc：行本身只有 8px 间距，
-    // 靠 rowText 的 flex:1 把控件推到右边；标题是 14/22 且**不加粗**（400），描述用 tertiary。
+    // 靠 rowText 的 flex:1 把控件推到右边；标题是 14/22 且**不加粗**（400），描述用 secondary。
     // 每行都留着 border-bottom（官方就是这样），不靠 :last-child 抹掉最后一条。
     `.${ROW_CLASS}{display:flex;align-items:center;gap:8px;padding:16px 0;`
       + 'border-bottom:.5px solid var(--dsw-alias-border-l2)}',
@@ -1076,7 +1072,7 @@
       + `.${ROW_MAIN_CLASS}{padding-right:16px}}`,
     `.${ROW_TITLE_CLASS}{color:var(--dsw-alias-label-primary);font-size:14px;`
       + 'font-weight:400;line-height:22px}',
-    `.${ROW_DESC_CLASS}{color:var(--dsw-alias-label-tertiary);font-size:12px;`
+    `.${ROW_DESC_CLASS}{color:var(--dsw-alias-label-secondary);font-size:12px;`
       + 'font-weight:400;line-height:18px;overflow-wrap:anywhere}',
     // ⚠️ 值列**必须封顶**（`minmax(0,320px)`），不能用 `max-content`：模型写的原因可以有 300 字、
     //    日志路径也很长，`max-content` 会让整个网格撑到内容那么宽（`flex:none` 更让它拒绝收缩），
@@ -1085,7 +1081,7 @@
     `.${KV_CLASS}{display:grid;grid-template-columns:max-content minmax(0,320px);column-gap:12px;`
       + 'row-gap:2px;flex:none;font-size:12px;line-height:18px}',
     // 标签永不折行：竖排的「最/近/一/次/重/启」就是它被压窄的证据。
-    `.${KV_KEY_CLASS}{color:var(--dsw-alias-label-tertiary);white-space:nowrap}`,
+    `.${KV_KEY_CLASS}{color:var(--dsw-alias-label-secondary);white-space:nowrap}`,
     `.${KV_VALUE_CLASS}{color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;`
       + 'overflow-wrap:anywhere}',
     `.${BLOCKER_CLASS}{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);`
@@ -1093,7 +1089,7 @@
     `.${ACTIONS_CLASS}{display:flex;align-items:center;gap:8px;flex:none}`,
     `.${ERROR_CLASS}{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary);`
       + 'overflow-wrap:anywhere}',
-    `.${HINT_CLASS}{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+    `.${HINT_CLASS}{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}`,
     // 危险态**不自造色值**：就地改写原生 Button 的 primary token 族，做法抄自已装的
     // ui-plugin-manager（`Button` + `.dangerButton{--dsw-alias-button-primary-fill:var(--dsw-alias-state-error-primary)}`）。
     `.${DANGER_CLASS}{--dsw-alias-button-primary-fill:var(--dsw-alias-state-error-primary);`
@@ -1192,8 +1188,8 @@
       + 'flex-wrap:wrap;justify-content:flex-end}',
     `.${OBSERVE_VALUE_CLASS}{color:var(--dsw-alias-label-secondary);min-width:36px;`
       + 'text-align:right;font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}',
-    // 权限状态这类辅助文案：与原生 desc 同一套度量（12/18 tertiary），与开关分开摆。
-    `.${OBSERVE_HINT_CLASS}{color:var(--dsw-alias-label-tertiary);font-size:12px;`
+    // 权限状态这类辅助文案：沿用原生 desc 的 12/18 度量，提高文字对比度。
+    `.${OBSERVE_HINT_CLASS}{color:var(--dsw-alias-label-secondary);font-size:12px;`
       + 'line-height:18px;white-space:nowrap}',
     // 下拉与文本域：逐条抄 ModelsSection.module.css 的 .input / select.input / .selectInput——
     // 0.5px border-l4、32px 高、layer-1 底色、10px 内边距，聚焦换 business-primary 且不留外圈。
@@ -1677,7 +1673,8 @@
     'approve.threshold': '人工确认达到该次数后学习',
     'approve.rules': '规则（白名单 / 拒绝）',
     'approve.loadFailed': '读不到自动审批的状态',
-    'approve.saveFailed': '没保存成功：',
+    'approve.saveFailed': '无法确认保存结果：',
+    'error.REQUEST_TIMEOUT': '请求超时，请先刷新确认操作结果。',
     'approve.saved': '已保存',
   }
 
@@ -1882,7 +1879,8 @@
     'approve.threshold': 'Confirmations before learning',
     'approve.rules': 'Rules (allow / deny)',
     'approve.loadFailed': 'Could not read the auto-approval status',
-    'approve.saveFailed': 'Not saved: ',
+    'approve.saveFailed': 'Could not confirm save: ',
+    'error.REQUEST_TIMEOUT': 'Request timed out. Refresh to check the result first.',
     'approve.saved': 'Saved',
   }
 
@@ -1940,31 +1938,37 @@ let clientCtx
    * 任何异常（网络错误、非 2xx、超时、响应不是 JSON）都记成不可用。结果缓存在
    * `featureProbePromise` 里——`apply` 与排障抓手读的是同一次探测的结果。
    *
-   * @returns {Promise<void>} 五个探针都落定（不会 reject）。
+   * @returns {Promise<void>} 所有探针都落定（不会 reject）。
    */
   function probeFeatures() {
     if (featureProbePromise !== undefined) return featureProbePromise
     featureProbePromise = Promise.all(Object.entries(FEATURE_PROBES).map(async ([feature, url]) => {
       let available = false
       try {
-        const response = await fetchWithTimeout(url)
-        const payload = response.ok === true ? await response.json() : null
-        available = payload?.ok === true
-      } catch {
-        // 探测失败 = 这个组件不可用：**不重试、不报错**——它只是「这次没探到」。
-        available = false
+        await callHost(url, { method: 'GET', cache: 'no-store' }, FEATURE_PROBE_TIMEOUT_MS)
+        available = true
+      } catch (failure) {
+        // 明确的存储故障证明审批组件在运行；保留设置入口以显示原因。
+        available = feature === 'approve' && failure?.code === 'APPROVAL_STORAGE_FAILED'
       }
       featureAvailability[feature] = available
     }))
     return featureProbePromise
   }
 
-  /** 带超时的 GET。超时/失败都往上抛，由 `probeFeatures` 记成「不可用」。 */
-  async function fetchWithTimeout(url) {
+  /** 截止覆盖响应体；即便底层忽略 abort 也释放等待，不自动重发写请求。 */
+  async function callHost(url, options, timeoutMs = options?.method === 'POST' ? 120000 : 15000) {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), FEATURE_PROBE_TIMEOUT_MS)
+    let timer
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(Object.assign(new Error(translate('error.REQUEST_TIMEOUT')), { code: 'REQUEST_TIMEOUT' }))
+        controller.abort()
+      }, timeoutMs)
+      timer.unref?.() // 离线测试里的悬挂请求不应独占进程。
+    })
     try {
-      return await fetch(url, { method: 'GET', cache: 'no-store', signal: controller.signal })
+      return await Promise.race([readHostResponse(url, { ...options, signal: controller.signal }), deadline])
     } finally {
       clearTimeout(timer)
     }
@@ -1993,19 +1997,19 @@ let clientCtx
     if (typeof code === 'string') {
       const key = `error.${code}`
       const text = translate(key)
-      if (text !== key) return error?.message ? `${text}（${error.message}）` : text
+      if (text !== key) return error?.message && error.message !== text ? `${text}（${error.message}）` : text
     }
     return error?.message ? `${translate('error.generic')}：${error.message}` : translate('error.generic')
   }
 
   /** 调 host 接口；非 2xx 或 `ok !== true` 一律抛错（带 host 给的 code）。 */
-  async function callHost(url, options) {
+  async function readHostResponse(url, options) {
     const response = await fetch(url, options)
     let payload
     try {
       payload = await response.json()
     } catch {
-      throw Object.assign(new Error(`HTTP ${response.status}`), { code: 'DELETE_FAILED' })
+      throw new Error(`HTTP ${response.status}`)
     }
     if (!response.ok || payload?.ok !== true) {
       const info = payload?.error ?? {}
@@ -2609,6 +2613,11 @@ let clientCtx
     if (restartPollTimer !== undefined) return
     if (typeof window.setInterval !== 'function') return
     restartPollTimer = window.setInterval(() => {
+      const at = Date.now()
+      if (elapsedSince(restartState.acceptedAt, at) >= RESTART_TIMEOUT_MS) {
+        dispatchRestart({ type: 'status-failed', at })
+        return
+      }
       void pollRestartStatus({ force: true })
     }, RESTART_POLL_INTERVAL_MS)
   }
@@ -2617,6 +2626,7 @@ let clientCtx
     if (restartPollTimer === undefined) return
     window.clearInterval?.(restartPollTimer)
     restartPollTimer = undefined
+    restartStatusInFlight = undefined
   }
 
   /**
@@ -2681,8 +2691,10 @@ let clientCtx
     const inFlight = (async () => {
       try {
         const payload = await callHost(API.restartStatus)
+        if (restartStatusInFlight !== inFlight) return
         dispatchRestart({ type: 'status', payload, at: Date.now() })
       } catch (failure) {
+        if (restartStatusInFlight !== inFlight) return
         dispatchRestart({ type: 'status-failed', at: Date.now(), code: failure?.code })
       }
     })()
@@ -2826,7 +2838,7 @@ let clientCtx
     /** 主按钮上的刷新图标（原生或兜底；兜底永远存在，所以不会编造图标）。 */
     const restartIcon = () => react.createElement(IconRefreshOutlineRegular, { size: 16 })
 
-    /** 键值网格（两列）：键 tertiary、值 primary，数字用 tabular-nums 对齐（见 STYLE_CSS）。 */
+    /** 键值网格（两列）：键 secondary、值 primary，数字用 tabular-nums 对齐（见 STYLE_CSS）。 */
     const renderKeyValues = (pairs) => react.createElement(
       'div',
       { className: KV_CLASS },
@@ -3748,6 +3760,7 @@ let clientCtx
         row('sound', t('notify.sound.title'), t('notify.sound.desc'),
           react.createElement('div', { className: OBSERVE_CONTROL_CLASS },
             react.createElement('select', {
+              'aria-label': t('notify.sound.title'),
               className: OBSERVE_SELECT_CLASS,
               value: prefs.sound,
               disabled: prefs.chime !== true,
@@ -3766,6 +3779,7 @@ let clientCtx
             react.createElement('input', {
               className: OBSERVE_RANGE_CLASS,
               type: 'range',
+              'aria-label': t('notify.volume.title'),
               min: 0,
               max: 100,
               step: 5,
@@ -3779,6 +3793,7 @@ let clientCtx
               String(Math.round(prefs.volume * 100)) + '%'))),
         row('scope', t('notify.scope.title'), t('notify.scope.desc'),
           react.createElement('select', {
+            'aria-label': t('notify.scope.title'),
             className: OBSERVE_SELECT_CLASS,
             value: prefs.scope,
             onChange: (event) => update({ scope: event?.target?.value === 'current' ? 'current' : 'all' }),
@@ -3923,41 +3938,43 @@ let clientCtx
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
 
+      const revision = useRef(0)
       const load = useCallback(async () => {
+        const id = ++revision.current
         try {
-          const response = await fetch('/api/basket/approve/status', { method: 'GET', cache: 'no-store' })
-          const payload = await response.json()
-          if (payload?.ok === true) {
-            setGate(payload)
-            setError(null)
-          } else {
-            setError(t('approve.loadFailed'))
-          }
-        } catch {
-          setError(t('approve.loadFailed'))
+          const payload = await callHost(FEATURE_PROBES.approve, { method: 'GET', cache: 'no-store' })
+          if (id !== revision.current) return
+          if (typeof payload.gate?.enabled !== 'boolean') throw new Error('Invalid gate')
+          setGate(payload)
+          setError(null)
+        } catch (failure) {
+          if (id !== revision.current) return
+          setGate(null)
+          setError(`${t('approve.loadFailed')}: ${failure.message}`)
+        } finally {
+          if (id === revision.current) setBusy(false)
         }
       }, [])
 
-      useEffect(() => { void load() }, [load])
+      useEffect(() => {
+        void load()
+        return () => { revision.current++ }
+      }, [load])
 
       const toggle = async (next) => {
+        const id = ++revision.current
         setBusy(true)
         try {
-          const response = await fetch('/api/basket/approve/config', {
+          await callHost('/api/basket/approve/config', {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-dsh-plugin-basket': '1' },
             body: JSON.stringify({ enabled: next === true }),
-          })
-          const payload = await response.json()
-          if (payload?.ok === true) {
-            await load()
-            setError(null)
-          } else {
-            setError(t('approve.saveFailed') + String(payload?.error?.message ?? ''))
-          }
+          }, 15000)
+          if (id === revision.current) await load()
         } catch (failure) {
+          if (id !== revision.current) return
+          setGate(null)
           setError(t('approve.saveFailed') + String(failure?.message ?? failure))
-        } finally {
           setBusy(false)
         }
       }

@@ -213,6 +213,7 @@ export function buildJudgePrompt({ toolName, mode, justification }) {
  * @param {() => Promise<string>} input.next - 交下游（人工审批）并拿 outcome。
  * @param {() => void} [input.persistState] - 学习状态变了：落盘。
  * @param {() => void} [input.persistConfig] - 规则表变了：落盘。
+ * @param {() => void} [input.refresh] - 等待后同步刷新配置与学习状态，直到提交前不再让出执行权。
  * @param {(line: string) => void} [input.audit] - 追加一行审计流水。
  * @returns {Promise<{outcome: string, how: string}>}
  */
@@ -257,6 +258,11 @@ export async function evaluateApproval(input) {
   if (judged === undefined || judged === null) {
     return { outcome: await toHuman('judge-failed'), how: 'judge-failed' }
   }
+  input.refresh?.()
+  if (!config.enabled || looksLikeHardDeny(`${name} ${reason ?? ''}`, config.denyKeywords)
+    || findRule(config.denyRules, { toolName: name, mode, category: 'neutral', justification }) !== undefined) {
+    return { outcome: await toHuman('policy-changed'), how: 'policy-changed' }
+  }
   if (judged.verdict === 'safe') {
     audit(`ALLOW   ${name} mode=${mode || '-'} how=judge-safe | ${brief}`)
     return { outcome: 'allowed-once', how: 'judge-safe' }
@@ -295,10 +301,13 @@ export async function evaluateApproval(input) {
   const outcome = await next()
   audit(`OUTCOME ${name} outcome=${outcome} why=neutral-confirm`)
 
+  input.refresh?.()
   if (outcome === 'allowed-once' && config.learning === true) {
-    state.stats[key] = count + 1
-    if (fingerprint !== '' && !sameOperation) {
-      state.samples[key] = [...samples, { fingerprint, text: brief }].slice(-10)
+    if (!config.enabled) return { outcome, how: 'neutral-confirm' }
+    state.stats[key] = (state.stats[key] ?? 0) + 1
+    const latest = state.samples[key] ?? []
+    if (fingerprint !== '' && !latest.some((sample) => sample.fingerprint === fingerprint)) {
+      state.samples[key] = [...latest, { fingerprint, text: brief }].slice(-10)
     }
     persistState()
   } else if (outcome === 'rejected') {

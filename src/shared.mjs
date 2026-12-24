@@ -106,6 +106,7 @@ export const ERROR_CODES = {
   shutdownDenied: 'SHUTDOWN_DENIED',
   shutdownUnsupported: 'SHUTDOWN_UNSUPPORTED',
   shutdownFailed: 'SHUTDOWN_FAILED',
+  approvalStorage: 'APPROVAL_STORAGE_FAILED',
 }
 
 /** 带错误码的失败。路由层按码决定 HTTP 状态。 */

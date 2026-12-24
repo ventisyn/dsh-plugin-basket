@@ -22,7 +22,8 @@
  * 失败语义（全项目最重要的一条）：任何异常都收敛成「明确拒绝 + 说清原因」，
  * 绝不因为报错而假装删除成功，也绝不把内部故障说成「任务正在运行」。
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -40,6 +41,7 @@ import {
 } from './shared.mjs'
 import {
   APPROVE_PRESET,
+  DEFAULT_APPROVE_CONFIG,
   JUDGE_SYSTEM_PROMPT,
   buildJudgePrompt,
   evaluateApproval,
@@ -980,23 +982,37 @@ export function approvalDir() {
   return path.join(home, 'basket', 'approval')
 }
 
-/** 读一个 JSON 文件；不存在或坏了都当「没有」（调用方给默认值）。 */
+/** 只有文件不存在才用默认值；损坏或不可读时不能默认开启审批。 */
 function readJsonFile(file) {
   try {
-    return JSON.parse(readFileSync(file, 'utf8'))
-  } catch {
-    return undefined
+    const data = JSON.parse(readFileSync(file, 'utf8'))
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new SyntaxError()
+    return data
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined
+    const reason = error instanceof SyntaxError ? '格式损坏' : `读取失败（${error.code ?? 'IO'}）`
+    throw new ControlError(ERROR_CODES.approvalStorage, `${path.basename(file)} ${reason}，原文件未修改`)
   }
 }
 
-/** 写一个 JSON 文件；写不了（只读、权限）就返回 false，绝不抛。 */
+/** 同目录排他创建；写入和关闭均成功后才替换。 */
 function writeJsonFile(file, value) {
+  const temp = `${file}.${randomUUID()}.tmp`
+  let owned = false
   try {
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify(value, null, 2))
+    const fd = openSync(temp, 'wx', 0o600)
+    owned = true
+    try {
+      writeFileSync(fd, JSON.stringify(value, null, 2))
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(temp, file)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if (owned) safeCall(() => unlinkSync(temp))
+    throw new ControlError(ERROR_CODES.approvalStorage, `${path.basename(file)} 保存失败（${error.code ?? 'IO'}）`)
   }
 }
 
@@ -1038,8 +1054,8 @@ async function callJudgeModel(ctx, payload, config) {
   const llm = safeCall(() => ctx?.get?.('llm'))
   if (llm === undefined || llm === null || typeof llm.stream !== 'function') return undefined
   const route = resolveJudgeRoute(ctx, config)
-  const timeoutMs = Number.isFinite(config?.judgeTimeoutMs) ? config.judgeTimeoutMs : 8000
-  const maxTokens = Number.isFinite(config?.judgeMaxTokens) ? config.judgeMaxTokens : 200
+  const timeoutMs = Number.isFinite(config?.judgeTimeoutMs) ? config.judgeTimeoutMs : DEFAULT_APPROVE_CONFIG.judgeTimeoutMs
+  const maxTokens = Number.isFinite(config?.judgeMaxTokens) ? config.judgeMaxTokens : DEFAULT_APPROVE_CONFIG.judgeMaxTokens
   let text = ''
   try {
     for await (const chunk of llm.stream({
@@ -1078,13 +1094,40 @@ export function createApproveRuntime(ctx, host = {}) {
   const runtime = {
     dir,
     config() {
-      return normalizeApproveConfig(readJsonFile(configFile))
+      const raw = readJsonFile(configFile)
+      const config = normalizeApproveConfig(raw)
+      // 允许省略可选字段，但不能把非法开关或丢失的拒绝条件当成默认授权。
+      for (const key of ['enabled', 'learning', 'confirmThreshold', 'judgeTimeoutMs', 'judgeMaxTokens', 'judgeModel', 'allowRules', 'denyRules', 'denyKeywords']) {
+        if (!raw || !Object.hasOwn(raw, key)) continue
+        const value = raw[key]
+        let valid = Array.isArray(config[key])
+          ? Array.isArray(value) && value.length === config[key].length
+          : typeof value === 'string' ? value.trim() === config[key] : value === config[key]
+        if (valid && (key === 'allowRules' || key === 'denyRules')) {
+          valid = value.every(rule => ['tool', 'mode', 'category', 'contains'].every(field =>
+            !Object.hasOwn(rule, field) || typeof rule[field] === 'string'))
+        }
+        if (!valid) throw new ControlError(ERROR_CODES.approvalStorage, `config.json 的 ${key} 格式损坏，原文件未修改`)
+      }
+      return config
     },
     saveConfig(config) {
       return writeJsonFile(configFile, config)
     },
     state() {
-      return normalizeLearningState(readJsonFile(stateFile))
+      const raw = readJsonFile(stateFile)
+      const state = normalizeLearningState(raw)
+      for (const key of ['stats', 'samples']) {
+        if (!raw || !Object.hasOwn(raw, key)) continue
+        const map = raw[key]
+        if (!map || typeof map !== 'object' || Array.isArray(map)
+          || Object.entries(map).some(([id, value]) => key === 'stats'
+            ? !Number.isSafeInteger(value) || value < 0
+            : !Array.isArray(value) || value.some(item => typeof item?.fingerprint !== 'string' || !item.fingerprint.trim()))) {
+          throw new ControlError(ERROR_CODES.approvalStorage, `learning.json 的 ${key} 格式损坏，原文件未修改`)
+        }
+      }
+      return state
     },
     saveState(state) {
       return writeJsonFile(stateFile, state)
@@ -1108,6 +1151,7 @@ export function createApproveRuntime(ctx, host = {}) {
 /** GET /api/basket/approve/status：组件探针 + 审批门控的当前状态。 */
 async function handleApproveStatus(ctx, runtime) {
   const config = runtime.config()
+  runtime.state() // 学习文件损坏也会使审批转人工，不能报告为正常。
   const route = resolveJudgeRoute(ctx, config)
   const presetNames = safeCall(() => ctx.get?.('permissionPresets')?.names)
   const presetReady = Array.isArray(presetNames) ? presetNames.includes(APPROVE_PRESET) : null
@@ -1138,8 +1182,13 @@ async function handleApproveConfig(ctx, runtime, payload, req) {
   }
   const config = runtime.config()
   config.enabled = payload.enabled
-  const saved = runtime.saveConfig(config)
-  runtime.audit(`CONFIG  enabled=${config.enabled} saved=${saved}`)
+  let saved = false
+  try {
+    saved = runtime.saveConfig(config)
+    if (!saved) throw new ControlError(ERROR_CODES.approvalStorage, '审批配置未保存')
+  } finally {
+    runtime.audit(`CONFIG  enabled=${config.enabled} saved=${saved}`)
+  }
   return { status: 200, body: { ok: true, gate: { enabled: config.enabled } } }
 }
 
@@ -1147,19 +1196,22 @@ async function handleApproveConfig(ctx, runtime, payload, req) {
  * `approval/request` 的接管：只有 `auto-approve` 预设的会话才进管道，其余一律 `next()`。
  */
 async function handleApprovalRequest(ctx, runtime, req, next) {
+  // 人工裁决已返回后即使落盘失败，也不能重复询问或改变裁决。
+  let human
+  const ask = () => (human ??= Promise.resolve().then(() => next()))
   try {
     const config = runtime.config()
-    if (config.enabled !== true) return next()
+    if (config.enabled !== true) return ask()
     const session = req?.agent?.session
-    if (session === undefined || session === null) return next()
+    if (session === undefined || session === null) return ask()
     let preset
     try {
       preset = safeCall(() => ctx.get?.('permissionPresets')?.current?.(session))
     } catch {
       preset = undefined
     }
-    if (preset !== APPROVE_PRESET) return next()
-    if (req.signal?.aborted === true) return next()
+    if (preset !== APPROVE_PRESET) return ask()
+    if (req.signal?.aborted === true) return ask()
     const state = runtime.state()
     const result = await evaluateApproval({
       toolName: req.toolName,
@@ -1167,15 +1219,21 @@ async function handleApprovalRequest(ctx, runtime, req, next) {
       config,
       state,
       judge: (payload) => runtime.judge(payload, config),
-      next: () => next(),
+      next: ask,
+      refresh: () => {
+        Object.assign(config, runtime.config())
+        Object.assign(state, runtime.state())
+      },
       persistState: () => runtime.saveState(state),
       persistConfig: () => runtime.saveConfig(config),
       audit: (line) => runtime.audit(line),
     })
     return result.outcome
   } catch (error) {
-    ctx.logger?.warn?.(`${PLUGIN_NAME}: 审批门控出错，回退人工：${error instanceof Error ? error.message : String(error)}`)
-    return next()
+    const message = error instanceof Error ? error.message : String(error)
+    runtime.audit(`ERROR   ${message}`)
+    ctx.logger?.warn?.(`${PLUGIN_NAME}: 审批门控出错，回退人工：${message}`)
+    return ask()
   }
 }
 

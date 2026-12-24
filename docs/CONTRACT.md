@@ -34,7 +34,7 @@ POST /api/basket/shutdown               # { }（可空体）→ 202 { ok }
                                                # 与 /restart 共用同一道可信校验；⚠️ 响应必须**先于**退出发出（见 3.9）
 ```
 
-失败一律 `{ ok: false, error: { code, message } }`，状态码由错误码映射（400 / 403 / 404 / 409 / 423 / 429 / 501）。**自建路由的准入（0.3.0-rc.3 起）**：宿主给 WebServer 路由加了 `auth` 策略，默认 `required`（要求已认证的 Peer）——`webserver/authorize` 在 handler 之前就完成来源 + 凭据检查，旧的 `ctx.connection.requestRejection` 已移除。本插件的路由都不覆盖 `auth`（沿用默认 required），只有 `GET /restart/status` 显式 `auth: 'anonymous'`（见下）。五个 POST 路由（`/session/delete`、`/turn/delete`、`/restart`、`/shutdown`、`/approve/config`）在宿主准入之后仍过本插件的 `assertTrustedJsonRequest`（`src/host-wiring.mjs`）：先可信校验、后要求 `content-type: application/json`（否则别的网页能用 `<form enctype="text/plain">` 跨站触发）。可信校验是本插件自己的兜底——`Origin` 存在时其 host 必须等于 `Host` 头，缺失 `Origin` 时必须带自定义头 `x-dsh-plugin-basket: 1`。删除路由被拒的错误码是 `REQUEST_DENIED`（403），与 `RESTART_DENIED` / `SHUTDOWN_DENIED` 分开。`GET /sessions`、`GET /turns` 只读，不加这道校验。因此：
+失败一律 `{ ok: false, error: { code, message } }`，状态码由错误码映射（400 / 403 / 404 / 409 / 423 / 429 / 500 / 501）。**自建路由的准入（0.3.0-rc.3 起）**：宿主给 WebServer 路由加了 `auth` 策略，默认 `required`（要求已认证的 Peer）——`webserver/authorize` 在 handler 之前就完成来源 + 凭据检查，旧的 `ctx.connection.requestRejection` 已移除。本插件的路由都不覆盖 `auth`（沿用默认 required），只有 `GET /restart/status` 显式 `auth: 'anonymous'`（见下）。五个 POST 路由（`/session/delete`、`/turn/delete`、`/restart`、`/shutdown`、`/approve/config`）在宿主准入之后仍过本插件的 `assertTrustedJsonRequest`（`src/host-wiring.mjs`）：先可信校验、后要求 `content-type: application/json`（否则别的网页能用 `<form enctype="text/plain">` 跨站触发）。可信校验是本插件自己的兜底——`Origin` 存在时其 host 必须等于 `Host` 头，缺失 `Origin` 时必须带自定义头 `x-dsh-plugin-basket: 1`。删除路由被拒的错误码是 `REQUEST_DENIED`（403），与 `RESTART_DENIED` / `SHUTDOWN_DENIED` 分开。`GET /sessions`、`GET /turns` 只读，不加这道校验。因此：
 
 - 请求体必须校验：字段存在、类型、id 形状（只允许 `[A-Za-z0-9._:-]`、**首字符必须是字母或数字**、去掉 `session-` 前缀后同样如此、拒绝 `..`；否则 `.` / `session-` / `session-.` 会拼出 slug 目录本身，被当成会话目录整个删掉）、长度上限、请求体上限 64 KiB
 - **不要在 UI 之外额外暴露批量删除**，除非当轮就想清楚误删的后果
@@ -241,6 +241,8 @@ dsh plugin --profile <profile 名> remove <占用了同名槽位的插件>
 - 管道顺序：`denyKeywords` → `allowRules` → `denyRules` → judge（`SAFE` / `RISKY:<cat>`）→ 硬类别（deletion/credential/remote/system/bulk，永远人工）→ neutral 计数学习。
 - fail-safe：judge 超时/失败/不可解析/异常 → `next()`。
 - 数据目录：`$DSH_HOME/basket/approval/` → `config.json` / `learning.json` / `audit.log`。`config.json` 热读（每次请求读盘）。
+- 缺文件使用默认值；读取失败或检测到损坏时保留原文，审批转人工。等待模型或人工返回后重读配置和学习数据，再决定是否放行或合并学习记录。各 JSON 文件分别用同目录临时文件替换，不提供跨文件事务或跨进程锁。
+- 审批路由遇到存储错误返回 HTTP 500 `APPROVAL_STORAGE_FAILED`。客户端保存后重新读取状态；保存或读回失败时显示错误，不把旧开关当作当前值。
 - 路由（`auth` 用宿主默认 required）：`GET /api/basket/approve/status`（同时是 approve 行的探针）、`POST /api/basket/approve/config`（只认 `{ enabled: boolean }`，走 `assertTrustedJsonRequest`）。
 - 预设自举：`ensureApprovePreset(ctx)` 经 `profileContext.patchPath` 往 profile `cordis.patch.yml` 追加 `permission` 行的 presets（仅当 patch 里没有 `permission` 行）；`presets` 是整行 config 替换，所以默认两个预设也要重述。已有一块 `permission` 行 → `manual-required`。
 - 客户端：设置节 `settings.section` / id `basket-approve` / order 530；探针 `approve/status`。

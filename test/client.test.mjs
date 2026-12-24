@@ -3155,6 +3155,58 @@ async function loadBundleCopy(tag, fetchImpl) {
   }
 }
 
+test('状态响应体挂起：截止后取消请求并释放单飞锁', async (t) => {
+  let expire, signal, count = 0
+  const original = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms !== 15000) return original(fn, ms, ...args)
+    expire = fn
+    return 1
+  })
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    signal = init.signal
+    count++
+    return { ok: true, json: () => count === 1 ? new Promise(() => {}) : Promise.resolve({ ok: true }) }
+  })
+  const api = restartApi()
+  api.reset()
+  const pending = api.poll({ force: true })
+  await flush()
+  expire()
+  await pending
+  assert.equal(signal.aborted, true)
+  await api.poll({ force: true })
+  assert.equal(count, 2)
+  api.reset()
+})
+
+for (const failPost of [true, false]) {
+  test(`审批开关：${failPost ? '保存' : '读回'}失败后清除旧值并提示`, async (t) => {
+    let writes = 0
+    const copy = await loadBundleCopy(`gate-${failPost}`, async (url, init) => {
+      const post = init.method === 'POST'
+      if (post) writes++
+      if (writes && post === failPost) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'storage error' } }) }
+      return { ok: true, json: async () => ({ ok: true, gate: { enabled: !writes } }) }
+    })
+    try {
+      await copy.apply(makeContext())
+      const { component } = registrations.find(item => item.options.id === 'basket-approve')
+      renderComponent(component, {})
+      await flush(); flushUpdates()
+      // 模拟依赖不变的重渲染，不重新执行挂载 effect。
+      t.mock.method(fakeReact, 'useEffect', () => {})
+      const tree = renderComponent(component, {})
+      findNodes(tree, n => n.props?.checked === true)[0].props.onChange(false)
+      await flush(); flushUpdates()
+      assert.equal(writes, 1)
+      const result = renderComponent(component, {})
+      assert.equal(findNodes(result, n => typeof n.props?.checked === 'boolean').length, 0)
+      assert.match(JSON.stringify(result), failPost ? /无法确认保存结果.*storage error/ : /读不到自动审批的状态.*storage error/)
+    } finally { copy.restore() }
+  })
+}
+
 test('组件探针：只关掉重启时，设置页不注册、重启界面不渲染，排障抓手如实报告', async () => {
   const probed = []
   const copy = await loadBundleCopy('probe-restart-off', async (url) => {
@@ -3304,6 +3356,10 @@ test('每轮花费：模型名归一化覆盖版本点号、日期后缀与 -lat
     return result.known ? result : null
   }
   const dated = costOf('openai/gpt-5.1-2025-11-13')
+  for (const model of ['gpt', 'gpt-50', 'gpt-5-unknown', 'constructor', '__proto__']) {
+    assert.equal(costOf(model), null, model)
+  }
+  assert.equal(costOf('gpt-5').pricingKey, 'gpt-5')
   assert.ok(dated, '带日期的 gpt-5.1 要能命中')
   assert.equal(dated.pricingKey, 'gpt-5-1')
   assert.ok(Math.abs(dated.cost - 1.25) < 1e-9)
@@ -3341,6 +3397,16 @@ test('每轮花费：高峰时段按北京时间工作日 9–12 与 14–18 判
   assert.equal(api.isPeakPricingTime(Date.UTC(2026, 10, 9, 4, 30)), false, '周一 12:30 不是高峰')
   assert.equal(api.isPeakPricingTime(Date.UTC(2026, 10, 9, 6, 30)), true, '周一 14:30 是高峰')
   assert.equal(api.isPeakPricingTime(Date.UTC(2026, 10, 7, 2, 0)), false, '周六 10:00 不是高峰')
+})
+
+test('每轮花费：扁平价格同时覆盖峰谷，缺省列保留时段差价', () => {
+  const api = observeApi()
+  try {
+    api.save({ pricing: { 'deepseek-official/deepseek-flash': { output: 7 } } })
+    const usage = { uncachedInputTokens: 1e6, outputTokens: 1e6, routes: [{ provider: 'deepseek-official', model: 'deepseek-flash' }] }
+    assert.equal(api.computeTurnCost(usage, { peak: true }).cost, 9)
+    assert.equal(api.computeTurnCost(usage, { peak: false }).cost, 8)
+  } finally { api.save({ pricing: null }) }
 })
 
 test('每轮花费：自定义价目表可以覆盖内置表，恢复后回到内置价', () => {
@@ -3894,6 +3960,8 @@ test('系统通知：点「测试通知」会真的发出一条并给出结果�
     api.setNotificationDelay(0)
     let tree = renderUntilStable(entry.component, {})
     let button = findTestNotifyButton(tree)
+    const controls = findNodes(tree, node => node.type === 'select' || node.props?.type === 'range')
+    assert.deepEqual(controls.map(node => node.props['aria-label']), ['音效', '音量', '提醒范围'])
     assert.ok(button, '要有测试通知按钮')
     assert.equal(button.props.disabled, false, '已授权时按钮可点（不再依赖滞后的 state）')
     const before = shown.length
@@ -3963,7 +4031,11 @@ test('注入的样式表里没有未插值的模板尾巴，关键控件规则�
       '.dsh-plugin-basket-row{display:flex;align-items:center;gap:8px;padding:16px 0;',
       '.dsh-plugin-basket-row-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;padding-right:48px}',
       '.dsh-plugin-basket-row-title{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400;line-height:22px}',
-      '.dsh-plugin-basket-row-desc{color:var(--dsw-alias-label-tertiary);font-size:12px;',
+      '.dsh-plugin-basket-row-desc{color:var(--dsw-alias-label-secondary);font-size:12px;',
+      '.dsh-plugin-basket-intro{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary)',
+      '.dsh-plugin-basket-kv-key{color:var(--dsw-alias-label-secondary)',
+      '.dsh-plugin-basket-hint{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)',
+      '.dsh-plugin-basket-observe-hint{color:var(--dsw-alias-label-secondary)',
       // 输入类 = ModelsSection.module.css 的 .input / select.input / .selectInput。
       '.dsh-plugin-basket-observe-select{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l4);',
       'background-image:url("data:image/svg+xml,',

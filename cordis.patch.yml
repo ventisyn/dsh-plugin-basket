@@ -7,7 +7,7 @@
       config:
         approval: ask
 
-    # 五个组件各占一行：插件列表里可以逐个开关（关掉 = 这一行被写成 `disabled: true`，
+    # 六个组件各占一行：插件列表里可以逐个开关（关掉 = 这一行被写成 `disabled: true`，
     # loader 不会 apply 它）。主入口只在「这个组件没有自己那一行」时才代装，所以关掉一行
     # 真的会让路由消失、界面入口也随之消失（见 src/host-wiring.mjs 的 hasOwnRow）。
     # ⚠️ 不要把主行的 id / name 改名：升级时 profile 里那条同 id 的行会失配。
@@ -30,7 +30,7 @@
       name: dsh-plugin-basket/notify
     - id: basket-cost
       name: dsh-plugin-basket/cost
-    # 自动审批门控（approve）：在 approval/request 上判定沙箱越界请求（只有会话选了
+    # 自动授权门控（approve）：在 approval/request 上判定沙箱越界请求（只有会话选了
     # auto-approve 预设时才接管）。预设由这一行在启动时写进 profile 的 cordis.patch.yml。
     - id: basket-approve
       name: dsh-plugin-basket/approve

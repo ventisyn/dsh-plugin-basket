@@ -1,5 +1,5 @@
 /**
- * 自动审批门控（`basket-approve` 行）的纯逻辑。
+ * 自动授权门控（`basket-approve` 行）的纯逻辑。
  *
  * 这里不 import cordis、不碰 IO：判定管道、规则匹配、指纹与学习状态都在这里，
  * 用假对象就能离线测。真正的接线在 host-wiring.mjs 的 applyApproveFeature，行入口是
@@ -175,7 +175,7 @@ export function parseJudgeReply(text) {
 /** 判定模型的系统提示词。要求只回一行结论。 */
 export const JUDGE_SYSTEM_PROMPT = [
   '你是 DeepSeek Harness 的操作风险评估器。',
-  '用户开着自动审批：一个工具请求要越过当前沙箱边界。请判断它是否可以被自动放行。',
+  '用户开着自动授权：一个工具请求要越过当前沙箱边界。请判断它是否可以被自动放行。',
   '',
   '只输出一行结论，格式二选一：',
   'SAFE',

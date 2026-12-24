@@ -1,5 +1,5 @@
 /**
- * 自动审批门控（approve）的离线测试：纯逻辑、approval/request 钩子、路由、预设自举。
+ * 自动授权门控（approve）的离线测试：纯逻辑、approval/request 钩子、路由、预设自举。
  */
 import assert from 'node:assert/strict'
 import fs, { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -405,7 +405,7 @@ test('ensureApprovePreset：没有 permission 行时补写 presets 块；第二�
   const first = ensureApprovePreset(ctx)
   assert.equal(first.status, 'written')
   const text = readFileSync(patch, 'utf8')
-  assert.match(text, /auto-approve:/)
+  assert.match(text, /auto-approve:\n        sandbox: workspace-write\n        approval: ask\n        name: 自动授权 \/ Auto-authorization\n/)
   assert.match(text, /id: permission/)
   assert.equal(ensureApprovePreset(ctx).status, 'present')
 
@@ -414,6 +414,30 @@ test('ensureApprovePreset：没有 permission 行时补写 presets 块；第二�
   writeFileSync(patch2, '- id: permission\n  name: x\n')
   const ctx2 = { get: (name) => (name === 'profileContext' ? { patchPath: patch2 } : undefined) }
   assert.equal(ensureApprovePreset(ctx2).status, 'manual-required')
+})
+
+test('ensureApprovePreset：仅更新插件生成的旧默认名称，保留换行、其他配置及自定义名', (t) => {
+  const patchPath = path.join(tempHome(t), 'cordis.patch.yml')
+  const ctx = { profileContext: { patchPath } }
+  writeFileSync(patchPath, '- id: other\n  name: 自动审批\n')
+  assert.equal(ensureApprovePreset(ctx).status, 'written')
+  const updated = readFileSync(patchPath, 'utf8').replace('自动授权预设', '自动审批预设').replaceAll('\n', '\r\n')
+  assert.match(updated, /High-risk actions require confirmation/)
+  const old = updated.replace(/ A model reviews[^"\r\n]+/, '')
+    .replace('自动授权 / Auto-authorization', '自动审批')
+  for (const plugin of ['dsh-plugin-basket', 'dsh-plugin-besket', 'dsh-agent-control']) {
+    const input = old.replace('dsh-plugin-basket', plugin)
+    writeFileSync(patchPath, input)
+    assert.equal(ensureApprovePreset(ctx).status, 'written')
+    assert.equal(readFileSync(patchPath, 'utf8'), updated.replace('dsh-plugin-basket', plugin))
+    assert.equal(ensureApprovePreset(ctx).status, 'present')
+  }
+  for (const input of [old.replace('        name: 自动审批', '        name: 自动审批（自定义）'),
+    old.replace('dsh-plugin-basket', 'other'), old + '      auto-approve:\r\n        name: 自定义\r\n']) {
+    writeFileSync(patchPath, input)
+    assert.equal(ensureApprovePreset(ctx).status, 'present')
+    assert.equal(readFileSync(patchPath, 'utf8'), input)
+  }
 })
 
 test('resolveJudgeRoute：config 钉死 → 会话默认 → 兜底', () => {

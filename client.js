@@ -1658,13 +1658,13 @@
     'cost.pricing.reset': '恢复内置价目表',
     'cost.pricing.saved': '已保存，下一次渲染就生效。',
     'cost.pricing.invalid': '这不是合法的 JSON 对象，没有保存。',
-    'approve.sectionLabel': '自动审批',
-    'approve.title': '自动审批',
-    'approve.intro': '会话的权限预设选「自动审批」时，沙箱越界申请先交给判定模型评估：可回补的自动放行，删除 / 凭据 / 远程 / 系统 / 批量这五类永远转人工确认。人工确认过的同一操作会慢慢学会自动放行。',
-    'approve.enabled.title': '启用自动审批门控',
-    'approve.enabled.desc': '关掉后，即使会话选了「自动审批」预设，所有越界申请也都走人工审批。',
-    'approve.preset.ok': '预设已就绪：可以在会话的权限下拉里选「自动审批」。',
-    'approve.preset.missing': '预设还没生效：重启实例后，权限下拉里才会出现「自动审批」。',
+    'approve.sectionLabel': '自动授权',
+    'approve.title': '自动授权',
+    'approve.intro': '会话的权限预设选「自动授权」时，沙箱越界申请先交给判定模型评估：可回补的自动放行，删除 / 凭据 / 远程 / 系统 / 批量这五类永远转人工确认。人工确认过的同一操作会慢慢学会自动放行。',
+    'approve.enabled.title': '启用自动授权门控',
+    'approve.enabled.desc': '关掉后，即使会话选了「自动授权」预设，所有越界申请也都走人工审批。',
+    'approve.preset.ok': '预设已就绪：可以在会话的权限下拉里选「自动授权」。',
+    'approve.preset.missing': '预设还没生效：重启实例后，权限下拉里才会出现「自动授权」。',
     'approve.preset.unknown': '预设状态未知。',
     'approve.judge.label': '判定模型',
     'approve.judge.source.session-default': '跟随会话默认模型',
@@ -1672,8 +1672,8 @@
     'approve.judge.source.fallback': '兜底',
     'approve.threshold': '人工确认达到该次数后学习',
     'approve.rules': '规则（白名单 / 拒绝）',
-    'approve.loadFailed': '读不到自动审批的状态',
-    'approve.saveFailed': '无法确认保存结果：',
+    'approve.loadFailed': '读不到自动授权的状态',
+    'approve.saveFailed': '无法确认保存结果',
     'error.REQUEST_TIMEOUT': '请求超时，请先刷新确认操作结果。',
     'approve.saved': '已保存',
   }
@@ -1864,13 +1864,13 @@
     'cost.pricing.reset': 'Restore built-in prices',
     'cost.pricing.saved': 'Saved; it takes effect on the next render.',
     'cost.pricing.invalid': 'That is not a valid JSON object, so nothing was saved.',
-    'approve.sectionLabel': 'Auto-approval',
-    'approve.title': 'Auto-approval',
-    'approve.intro': 'With the auto-approve preset selected, sandbox escalation requests go to the judge model first: recoverable ones are allowed, deletion / credential / remote / system / bulk always go to a human. Confirmed operations are learned over time.',
-    'approve.enabled.title': 'Enable the auto-approval gate',
-    'approve.enabled.desc': 'When off, every escalation request goes to a human even if the session uses the auto-approve preset.',
-    'approve.preset.ok': 'Preset ready: pick “Auto-approval” in the session permission menu.',
-    'approve.preset.missing': 'The preset is not active yet: restart the instance and “Auto-approval” will appear in the permission menu.',
+    'approve.sectionLabel': 'Auto-authorization',
+    'approve.title': 'Auto-authorization',
+    'approve.intro': 'With Auto-authorization selected, a model reviews requests to go beyond the sandbox. It can allow reversible operations and learn from your confirmations. Deletions, credential access, remote actions, system changes and bulk operations always require your confirmation.',
+    'approve.enabled.title': 'Enable auto-authorization',
+    'approve.enabled.desc': 'When off, all requests to go beyond the sandbox require your confirmation, even with Auto-authorization selected.',
+    'approve.preset.ok': 'Preset ready: choose “Auto-authorization” in the session permission menu.',
+    'approve.preset.missing': 'Restart the instance to see “Auto-authorization” in the session permission menu.',
     'approve.preset.unknown': 'Preset status unknown.',
     'approve.judge.label': 'Judge model',
     'approve.judge.source.session-default': 'follow session default',
@@ -1878,8 +1878,8 @@
     'approve.judge.source.fallback': 'fallback',
     'approve.threshold': 'Confirmations before learning',
     'approve.rules': 'Rules (allow / deny)',
-    'approve.loadFailed': 'Could not read the auto-approval status',
-    'approve.saveFailed': 'Could not confirm save: ',
+    'approve.loadFailed': 'Could not read the auto-authorization status',
+    'approve.saveFailed': 'Could not confirm save',
     'error.REQUEST_TIMEOUT': 'Request timed out. Refresh to check the result first.',
     'approve.saved': 'Saved',
   }
@@ -1977,18 +1977,38 @@ let clientCtx
   /** 每个会话已删除的轮次：`sessionId -> Promise<number[] | null>`（读失败是 null，且不留在缓存里），避免每个标记各拉一次。 */
   const deletedTurnsCache = new Map()
 
-  function fallbackText(key) {
-    const lang = String(navigator.languages?.[0] ?? navigator.language ?? 'zh').toLowerCase()
-    const dict = lang.startsWith('en') ? en : zh
-    return dict[key] ?? key
+  // 以 DSH 生效语言为准。服务未就绪时，先读宿主同步到页面的语言，再看浏览器。
+  function basketLanguage() {
+    let active
+    try { active = localeService?.getSnapshot?.()?.active } catch { /* 服务正在卸载 */ }
+    const lang = active || globalThis.document?.documentElement?.lang
+      || globalThis.navigator?.languages?.[0] || globalThis.navigator?.language
+    return /^zh(?:[-_]|$)/i.test(lang) ? 'zh' : 'en'
   }
 
   function translate(key) {
-    if (localeService !== undefined) {
-      const text = localeService.translate(LOCALE_NS, key)
-      if (typeof text === 'string' && text !== key) return text
-    }
-    return fallbackText(key)
+    return (basketLanguage() === 'zh' ? zh[key] : undefined) ?? en[key] ?? key
+  }
+
+  // 服务可能晚于槽位挂载。切换语言只重绘，不重置输入、确认框或请求状态。
+  const languageListeners = new Set()
+  function subscribeLanguage(listener) {
+    languageListeners.add(listener)
+    return () => languageListeners.delete(listener)
+  }
+  function refreshLanguage() {
+    for (const listener of languageListeners) listener()
+  }
+  function useTranslation(t = translate) {
+    React.useSyncExternalStore(subscribeLanguage, basketLanguage, basketLanguage)
+    return t
+  }
+
+  function withDetail(text, detail) {
+    return basketLanguage() === 'zh' ? `${text}（${detail}）` : `${text} (${detail})`
+  }
+  function withValue(text, value) {
+    return `${text}${basketLanguage() === 'zh' ? '：' : ': '}${value}`
   }
 
   /** host 的错误码 → 能读懂的一句话；没有码就带上原始信息，不吞。 */
@@ -1997,9 +2017,10 @@ let clientCtx
     if (typeof code === 'string') {
       const key = `error.${code}`
       const text = translate(key)
-      if (text !== key) return error?.message && error.message !== text ? `${text}（${error.message}）` : text
+      if (code === 'REQUEST_TIMEOUT') return text
+      if (text !== key) return error?.message && error.message !== text ? withDetail(text, error.message) : text
     }
-    return error?.message ? `${translate('error.generic')}：${error.message}` : translate('error.generic')
+    return error?.message ? withValue(translate('error.generic'), error.message) : translate('error.generic')
   }
 
   /** 调 host 接口；非 2xx 或 `ok !== true` 一律抛错（带 host 给的 code）。 */
@@ -2281,7 +2302,7 @@ let clientCtx
           phase: 'shutdown-failed',
           shutdownError: {
             code: 'SHUTDOWN_REQUEST_TIMEOUT',
-            message: `等了 ${SHUTDOWN_REQUEST_TIMEOUT_MS / 1000} 秒`,
+            message: `${SHUTDOWN_REQUEST_TIMEOUT_MS / 1000} s`,
           },
         }
       case 'shutdown-retry':
@@ -2401,7 +2422,7 @@ let clientCtx
     const ms = parseTime(value)
     if (ms === null) return null
     try {
-      return new Date(ms).toLocaleString()
+      return new Date(ms).toLocaleString(basketLanguage())
     } catch {
       return new Date(ms).toISOString()
     }
@@ -2462,46 +2483,10 @@ let clientCtx
     if (typeof code === 'string' && code !== '') {
       const key = code === 'RESTART_IN_PROGRESS' ? 'error.SHUTDOWN_IN_PROGRESS' : `error.${code}`
       const text = translate(key)
-      if (text !== key) return error?.message ? `${text}（${error.message}）` : text
+      if (text !== key) return error?.message ? withDetail(text, error.message) : text
     }
     const fallback = translate('error.SHUTDOWN_FAILED')
-    return error?.message ? `${fallback}：${error.message}` : fallback
-  }
-
-  /** 设置页导航里的页签名（thunk：每次投影时现读，跟着语言走）。取不到也不让导航崩。 */
-  function restartSectionLabel() {
-    try {
-      return translate('restart.sectionLabel')
-    } catch {
-      return '热重启'
-    }
-  }
-
-  /** 「任务完成提醒」那一节的页签名（同一个 thunk 约定）。 */
-  function notifySectionLabel() {
-    try {
-      return translate('notify.sectionLabel')
-    } catch {
-      return '任务完成提醒'
-    }
-  }
-
-  /** 「每轮花费」那一节的页签名。 */
-  function costSectionLabel() {
-    try {
-      return translate('cost.sectionLabel')
-    } catch {
-      return '每轮花费'
-    }
-  }
-
-  /** 「自动审批」那一节的页签名（同一个 thunk 约定）。 */
-  function approveSectionLabel() {
-    try {
-      return translate('approve.sectionLabel')
-    } catch {
-      return '自动审批'
-    }
+    return error?.message ? withValue(fallback, error.message) : fallback
   }
 
   /**
@@ -2518,7 +2503,7 @@ let clientCtx
       lines.push(row?.descendant === true ? `${name}${t('restart.blockersChild')}` : name)
     }
     const jobs = Number.isInteger(status?.blockers?.jobs) ? status.blockers.jobs : 0
-    if (jobs > 0) lines.push(`${t('restart.blockersJobs')}：${jobs}`)
+    if (jobs > 0) lines.push(withValue(t('restart.blockersJobs'), jobs))
     return lines
   }
 
@@ -2526,7 +2511,7 @@ let clientCtx
   function restartBlockerSummary(status, t = translate) {
     const lines = describeRestartBlockers(status, t)
     if (lines.length === 0) return null
-    return `${t('restart.blockersDesc')}（${lines.join('；')}）`
+    return withDetail(t('restart.blockersDesc'), lines.join(basketLanguage() === 'zh' ? '；' : '; '))
   }
 
   /**
@@ -2538,7 +2523,7 @@ let clientCtx
   function shutdownBlockerSummary(status, t = translate) {
     const lines = describeRestartBlockers(status, t)
     if (lines.length === 0) return null
-    return `${t('shutdown.blockers')}（${lines.join('；')}）`
+    return withDetail(t('shutdown.blockers'), lines.join(basketLanguage() === 'zh' ? '；' : '; '))
   }
 
   /** 重启来源：模型 / 用户；未知值原样显示（不编造，AGENTS 坑 ⑨）。 */
@@ -2864,7 +2849,7 @@ let clientCtx
       const unsupportedReason = typeof status?.unsupportedReason === 'string' && status.unsupportedReason !== ''
         ? status.unsupportedReason
         : null
-      const t = translate
+      const t = useTranslation()
 
       useEffect(() => {
         // 打开设置页时刷新一次：既拿到运行状态，也能发现「模型刚发起的重启」（内部有节流）。
@@ -3065,7 +3050,7 @@ let clientCtx
 
     /** 已结束的 assistant 回复旁的删除按钮（运行中禁用，host 端也会再拦一次）。 */
     const TurnDeleteAction = (props) => {
-      const t = props.t ?? translate
+      const t = useTranslation(props.t)
       const running = props.useSession?.((state) => state?.running) === true
       const { messageId, sessionId } = props
       const onClick = useCallback(() => {
@@ -3215,7 +3200,7 @@ let clientCtx
      * 重启与关闭期间的**非阻塞横幅**也挂在同一条注册上——它在设置面板关着时也得看得见。
      */
     const OverlayDialogs = (props) => {
-      const t = props.t ?? translate
+      const t = useTranslation(props.t)
       const [target, setTarget] = useState(null)
       const [acknowledged, setAcknowledged] = useState(false)
       const [busy, setBusy] = useState(false)
@@ -3312,7 +3297,7 @@ let clientCtx
           // 列表没跟上而已。这时候更要刷新一次——否则用户每点一次都只看到同一句失败，
           // 行却一直挂在那里（真机踩过：一个早已删掉的会话在「未分组」里赖着不走）。
           if (target.kind === 'session' && failure?.code === 'TARGET_NOT_FOUND') refreshSessionList()
-          setError(describeError(failure))
+          setError(failure)
         } finally {
           setBusy(false)
           setResolving(false)
@@ -3326,7 +3311,7 @@ let clientCtx
         const lines = [describeTarget(target, t)]
         lines.push(isSession ? t('dialog.sessionBody') : t('dialog.turnBody'))
         if (resolving) lines.push(t('dialog.resolving'))
-        if (error !== null) lines.push(`⚠ ${error}`)
+        if (error !== null) lines.push(`⚠ ${describeError(error)}`)
 
         return react.createElement(RiskConfirmation, {
           open: true,
@@ -3397,7 +3382,7 @@ let clientCtx
             ? status.last.logFile
             : null
           children.push(react.createElement('span', { className: ERROR_CLASS, key: 'hint' },
-            logFile === null ? t('restart.banner.logHint') : `${t('restart.lastLogFile')}：${logFile}`))
+            logFile === null ? t('restart.banner.logHint') : withValue(t('restart.lastLogFile'), logFile)))
           children.push(renderButton({
             key: 'refresh',
             variant: 'outline',
@@ -3617,6 +3602,7 @@ let clientCtx
      * 这里只按价目表折算——拿不到用量就不显示，不猜数字。
      */
     const TurnCost = (props) => {
+      const t = useTranslation()
       const turn = props.turn
       // 设置直接读模块级快照（不在 state 里缓存一份）：假渲染与真实渲染都拿得到最新值；
       // 下面那个版本号只负责在设置变化时把真实 React 叫起来重渲染。
@@ -3642,13 +3628,13 @@ let clientCtx
       if (getObservePrefs().cost !== true) return null
       const result = computeTurnCost(tail?.tokenUsage)
       if (result === null) return null
-      const detail = describeTurnCost(result)
+      const detail = describeTurnCost(result, t)
       return react.createElement('span', {
         className: COST_CLASS,
         'data-basket-turn-cost': result.known ? 'known' : 'unknown',
         title: detail,
         'aria-label': detail,
-      }, result.known ? formatCost(result.cost, result.currency) : translate('cost.unknownShort'))
+      }, result.known ? formatCost(result.cost, result.currency) : t('cost.unknownShort'))
     }
 
     /**
@@ -3658,7 +3644,7 @@ let clientCtx
      * 设置页也分开，关掉其中一行时另一行的设置照常可用。
      */
     const NotifySection = () => {
-      const t = translate
+      const t = useTranslation()
       const [prefs, setPrefs] = useState(() => getObservePrefs())
       const [permission, setPermission] = useState(() => notificationPermission())
       // 「测试通知」点完之后的结果：null = 还没点过。没反馈是之前最大的问题——
@@ -3833,7 +3819,7 @@ let clientCtx
 
     /** 设置页「每轮花费」：只在 cost 那一行可用时注册。 */
     const CostSection = () => {
-      const t = translate
+      const t = useTranslation()
       const [prefs, setPrefs] = useState(() => getObservePrefs())
       const [draft, setDraft] = useState(() => formatPricingDraft(getObservePrefs().pricing))
       const [pricingError, setPricingError] = useState(null)
@@ -3865,7 +3851,7 @@ let clientCtx
           setPricingSaved(true)
         } catch {
           setPricingSaved(false)
-          setPricingError(t('cost.pricing.invalid'))
+          setPricingError('cost.pricing.invalid')
         }
       }
 
@@ -3900,7 +3886,7 @@ let clientCtx
               placeholder: t('cost.pricing.placeholder'),
               onChange: (event) => setDraft(event?.target?.value ?? ''),
             }),
-            pricingError !== null ? react.createElement('div', { className: ERROR_CLASS }, pricingError) : null,
+            pricingError !== null ? react.createElement('div', { className: ERROR_CLASS }, t(pricingError)) : null,
             pricingSaved ? react.createElement('div', { className: HINT_CLASS }, t('cost.pricing.saved')) : null,
             react.createElement('div', { className: ACTIONS_CLASS },
               renderButton({
@@ -3926,14 +3912,14 @@ let clientCtx
     }
 
     /**
-     * 设置页「自动审批」一节（approve 行）。
+     * 设置页「自动授权」一节（approve 行）。
      *
      * 状态读 host 的 `GET /api/basket/approve/status`（同时也是这一行的可用性探针），
      * 总开关走 `POST /api/basket/approve/config`。其余规则（白名单 / 拒绝 / 阈值）在
      * `$DSH_HOME/basket/approval/config.json` 里热改。
      */
     const ApproveSection = () => {
-      const t = translate
+      const t = useTranslation()
       const [gate, setGate] = useState(null)
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
@@ -3950,7 +3936,7 @@ let clientCtx
         } catch (failure) {
           if (id !== revision.current) return
           setGate(null)
-          setError(`${t('approve.loadFailed')}: ${failure.message}`)
+          setError({ key: 'approve.loadFailed', failure })
         } finally {
           if (id === revision.current) setBusy(false)
         }
@@ -3974,7 +3960,7 @@ let clientCtx
         } catch (failure) {
           if (id !== revision.current) return
           setGate(null)
-          setError(t('approve.saveFailed') + String(failure?.message ?? failure))
+          setError({ key: 'approve.saveFailed', failure })
           setBusy(false)
         }
       }
@@ -3994,14 +3980,22 @@ let clientCtx
               disabled: busy === true,
               onChange: (next) => { void toggle(next) },
             }))))
-        rows.push(line('judge', t('approve.judge.label') + ': ' + String(info.judge?.provider ?? '') + ' / ' + String(info.judge?.model ?? '') + ' (' + String(info.judge?.source ?? '') + ')'))
-        rows.push(line('threshold', t('approve.threshold') + ': ' + String(info.confirmThreshold ?? '')))
-        rows.push(line('rules', t('approve.rules') + ': ' + String(info.allowRules ?? 0) + ' / ' + String(info.denyRules ?? 0)))
+        const source = info.judge?.source
+        const sourceKey = `approve.judge.source.${source}`
+        const model = `${info.judge?.provider ?? ''} / ${info.judge?.model ?? ''}`
+        const caption = source ? withDetail(model, Object.hasOwn(en, sourceKey) ? t(sourceKey) : source) : model
+        rows.push(line('judge', withValue(t('approve.judge.label'), caption)))
+        rows.push(line('threshold', withValue(t('approve.threshold'), info.confirmThreshold ?? '')))
+        rows.push(line('rules', withValue(t('approve.rules'), `${info.allowRules ?? 0} / ${info.denyRules ?? 0}`)))
       }
       if (gate !== null) {
         rows.push(line('preset', gate.presetReady === true ? t('approve.preset.ok') : gate.presetReady === false ? t('approve.preset.missing') : t('approve.preset.unknown')))
       }
-      if (error !== null) rows.push(react.createElement('div', { className: ERROR_CLASS, key: 'error' }, error))
+      if (error !== null) {
+        const detail = error.failure?.code === 'REQUEST_TIMEOUT' ? t('error.REQUEST_TIMEOUT') : String(error.failure?.message ?? error.failure)
+        rows.push(react.createElement('div', { className: ERROR_CLASS, key: 'error' },
+          withValue(t(error.key), detail)))
+      }
 
       return react.createElement('section', { className: SECTION_CLASS },
         react.createElement('h2', { className: HEADING_CLASS }, t('approve.title')),
@@ -4618,7 +4612,7 @@ let clientCtx
         name: 'settings.section',
         id: ENTRY.restartSection,
         order: 500,
-        label: () => restartSectionLabel(),
+        label: () => translate('restart.sectionLabel'),
       }, ui.RestartSection))
     }
 
@@ -4628,7 +4622,7 @@ let clientCtx
         name: 'settings.section',
         id: ENTRY.notifySection,
         order: 510,
-        label: () => notifySectionLabel(),
+        label: () => translate('notify.sectionLabel'),
       }, ui.NotifySection))
     }
 
@@ -4646,17 +4640,17 @@ let clientCtx
         name: 'settings.section',
         id: ENTRY.costSection,
         order: 520,
-        label: () => costSectionLabel(),
+        label: () => translate('cost.sectionLabel'),
       }, ui.CostSection))
     }
 
     if (isFeatureAvailable('approve')) {
-      // 设置页「自动审批」：排在「每轮花费」那一节之后（530）。
+      // 设置页「自动授权」：排在「每轮花费」那一节之后（530）。
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: ENTRY.approveSection,
         order: 530,
-        label: () => approveSectionLabel(),
+        label: () => translate('approve.sectionLabel'),
       }, ui.ApproveSection))
     }
   }
@@ -4666,6 +4660,15 @@ let clientCtx
     const register = (service) => {
       if (service === undefined) return
       localeService = service
+      refreshLanguage()
+      ctx.effect(() => {
+        const off = service.subscribe?.(refreshLanguage)
+        return () => {
+          off?.()
+          if (localeService === service) localeService = undefined
+          refreshLanguage()
+        }
+      }, `${PLUGIN_ID}: locale`)
       try {
         ctx.effect(() => service.register(LOCALE_NS, { zh, en }), `${PLUGIN_ID}: dictionaries`)
       } catch {

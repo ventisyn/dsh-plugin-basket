@@ -1,5 +1,5 @@
 /**
- * `basket-approve` 行：自动审批门控。
+ * `basket-approve` 行：自动授权门控。
  *
  * 挂在 `approval/request` 瀑布的最前面：只有会话当前权限预设是 `auto-approve` 时才接管。
  * 管道：危险词 DENY → 白名单 allowRules → 判定模型（SAFE / RISKY:<类别>）→ 硬类别转人工
@@ -7,7 +7,7 @@
  *
  * 这一行与其余组件一样依赖本体服务 `basketCore`；主行被关掉时它停在 pending。
  * host 端会用 `profileContext.patchPath` 把 `auto-approve` 预设补进 profile 的
- * `cordis.patch.yml`（只在还没有 `permission` 行时；写完要重启才生效）。
+ * `cordis.patch.yml`（只在还没有 `permission` 行时新增；旧生成模板只更新默认名称和说明，重启生效）。
  */
 import { CORE_SERVICE, FEATURES } from './shared.mjs'
 import { applyApproveFeature, featureDisabled } from './host-wiring.mjs'

@@ -6,7 +6,7 @@
  *   - **子路径 specifier 永远不读 package.json**，所以 `dsh-plugin-basket/session` 这类行没有 locale 文件就是空白；
  *   - 同目录下所有 `<语言>.json` 都会被读，`en.json` 是入口（它不存在这个目录就不扫）。
  *
- * 于是这里守三件事：六行都按宿主会用的键暴露了 locale、文件是合法 JSON 且 `meta.description` 非空、
+ * 于是这里守三件事：七行都按宿主会用的键暴露了 locale、文件是合法 JSON 且 `meta.description` 非空、
  * `files` 里带上 locale 目录（不带的话发布出去的包没有它，界面又变回空白）。
  */
 import assert from 'node:assert/strict'
@@ -19,7 +19,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
 
 /**
- * 插件列表里的六行（主行 + 五个组件行）。
+ * 插件列表里的七行（主行 + 六个组件行）。
  *
  * 宿主把行里的 `name` 拼成 `<name>/locale/en.json` 再去解析，而 `exports` 的键只能是 `./` 前缀，
  * 所以规范化之后落在下面这些键上（`enKey` / `zhKey`）。
@@ -31,6 +31,7 @@ const ROWS = [
   { specifier: 'dsh-plugin-basket/restart', dir: 'locale/restart', enKey: './restart/locale/en.json', zhKey: './restart/locale/zh.json' },
   { specifier: 'dsh-plugin-basket/notify', dir: 'locale/notify', enKey: './notify/locale/en.json', zhKey: './notify/locale/zh.json' },
   { specifier: 'dsh-plugin-basket/cost', dir: 'locale/cost', enKey: './cost/locale/en.json', zhKey: './cost/locale/zh.json' },
+  { specifier: 'dsh-plugin-basket/approve', dir: 'locale/approve', enKey: './approve/locale/en.json', zhKey: './approve/locale/zh.json' },
 ]
 
 /** 读一份 locale 文件并返回它的说明文字。 */
@@ -38,9 +39,47 @@ function descriptionOf(relativePath) {
   return JSON.parse(readFileSync(path.join(root, relativePath), 'utf8'))?.meta?.description
 }
 
-test('六行都暴露了 locale/en.json，且键是合法的 ./ 前缀形式', () => {
+test('七行都暴露了 locale/en.json，且键是合法的 ./ 前缀形式', () => {
   for (const { enKey } of ROWS) {
     assert.equal(typeof pkg.exports[enKey], 'string', `exports 缺少 ${enKey}`)
+  }
+})
+
+test('七行标题和说明都有中英文，英语回退资源不含中文', () => {
+  assert.doesNotMatch(pkg.description, /\p{Script=Han}/u)
+  for (const { specifier } of ROWS) {
+    for (const lang of ['zh', 'en']) {
+      const url = import.meta.resolve(`${specifier}/locale/${lang}.json`)
+      const { meta } = JSON.parse(readFileSync(new URL(url), 'utf8'))
+      for (const value of [meta.title, meta.description]) {
+        assert.match(value, lang === 'zh' ? /\p{Script=Han}/u : /[a-z]/i)
+        if (lang === 'en') assert.doesNotMatch(value, /\p{Script=Han}/u)
+        assert.doesNotMatch(value, /自动审批|Auto-approval/i)
+      }
+      if (specifier.endsWith('/approve')) assert.equal(meta.title, lang === 'zh' ? '自动授权' : 'Auto-authorization')
+    }
+  }
+})
+
+test('详情按宿主语言前缀查找，非中文回退英文而非中文 README', () => {
+  const resources = new Map(readdirSync(path.join(root, 'locale')).filter(name => name.endsWith('.json')).map(name => [
+    name.slice(0, -5), JSON.parse(readFileSync(path.join(root, 'locale', name), 'utf8')).meta.detail,
+  ]))
+  for (const language of ['zh-CN', 'zh-Hant-TW', 'en-US', 'fr', 'ja-JP']) {
+    const parts = language.split('-')
+    let detail
+    while (parts.length && !detail) {
+      detail = resources.get(parts.join('-'))
+      parts.pop()
+    }
+    detail ??= resources.get('en')
+    assert.ok(pkg.files.includes(detail), detail)
+    const text = readFileSync(path.join(root, detail), 'utf8')
+    if (language.startsWith('zh')) assert.match(text, /自动授权/)
+    else {
+      assert.match(text, /Auto-authorization/)
+      assert.doesNotMatch(text, /\p{Script=Han}/u)
+    }
   }
 })
 

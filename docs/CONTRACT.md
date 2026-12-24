@@ -20,7 +20,7 @@ GET  /api/basket/notify/status          # 「任务完成提醒」组件的只�
                                                # 没有 POST、没有请求体、没有模型工具——铃声与系统通知都在浏览器里（第 6 节）
 GET  /api/basket/cost/status            # 「每轮花费」组件的只读探针（同上）；这一行同样**只有这一条路由**
                                                # 没有 POST、没有请求体、没有模型工具——花费也在浏览器里（第 6 节）
-GET  /api/basket/approve/status         # 「自动审批」组件的只读探针 + 门控状态摘要（第 8 节）
+GET  /api/basket/approve/status         # 「自动授权」组件的只读探针 + 门控状态摘要（第 8 节）
 POST /api/basket/approve/config         # { enabled: boolean } → 改总开关（config.json）；走 assertTrustedJsonRequest
 GET  /api/basket/restart/status         # { ok, bootId, pid, startedAt, port, canRestart, unsupportedReason?,
                                                #   blockers: { sessions: [...], jobs: number }, pending, last }
@@ -233,7 +233,7 @@ dsh plugin --profile <profile 名> remove <占用了同名槽位的插件>
 ⚠️ 移除后**检查磁盘副本是否真的消失**（`node_modules/` 下不该再有它的目录），并且**用一次轻量删除实测确认旧行为已经下线**——只删配置行而文件仍在时，加载器仍可能把它捞起来。别只看 `plugin_manager` 的列表就认定已经摘干净。
 
 
-## 8. 自动审批门控（approve 行）
+## 8. 自动授权门控（approve 行）
 
 - 行：`basket-approve`（模块 `dsh-plugin-basket/approve` → `src/approve-plugin.mjs`）。
 - 钩子：`ctx.on('approval/request', handler, { prepend: true })`。**只有 `permissionPresets.current(session) === 'auto-approve'`** 才接管；否则 `next()`。
@@ -244,5 +244,5 @@ dsh plugin --profile <profile 名> remove <占用了同名槽位的插件>
 - 缺文件使用默认值；读取失败或检测到损坏时保留原文，审批转人工。等待模型或人工返回后重读配置和学习数据，再决定是否放行或合并学习记录。各 JSON 文件分别用同目录临时文件替换，不提供跨文件事务或跨进程锁。
 - 审批路由遇到存储错误返回 HTTP 500 `APPROVAL_STORAGE_FAILED`。客户端保存后重新读取状态；保存或读回失败时显示错误，不把旧开关当作当前值。
 - 路由（`auth` 用宿主默认 required）：`GET /api/basket/approve/status`（同时是 approve 行的探针）、`POST /api/basket/approve/config`（只认 `{ enabled: boolean }`，走 `assertTrustedJsonRequest`）。
-- 预设自举：`ensureApprovePreset(ctx)` 经 `profileContext.patchPath` 往 profile `cordis.patch.yml` 追加 `permission` 行的 presets（仅当 patch 里没有 `permission` 行）；`presets` 是整行 config 替换，所以默认两个预设也要重述。已有一块 `permission` 行 → `manual-required`。
+- 预设自举：`ensureApprovePreset(ctx)` 经 `profileContext.patchPath` 往 profile `cordis.patch.yml` 追加 `permission` 行的 presets（仅当 patch 里没有 `permission` 行）；`presets` 是整行 config 替换，所以默认两个预设也要重述。已有 `permission` 行但缺少该预设 → `manual-required`。自定义预设显示名固定为「自动授权 / Auto-authorization」，升级时只迁移插件生成的旧默认名及默认说明，不改预设 ID 或用户自定义文案。
 - 客户端：设置节 `settings.section` / id `basket-approve` / order 530；探针 `approve/status`。

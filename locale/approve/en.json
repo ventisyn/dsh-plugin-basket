@@ -1,5 +1,6 @@
 {
   "meta": {
-    "description": "Auto-approval gate: with the auto-approve preset selected, sandbox escalation requests are judged first — recoverable ones are allowed, hard risks still go to a human; confirmed operations are learned."
+    "title": "Auto-authorization",
+    "description": "Select Auto-authorization in the session permissions menu to let rules and a judge model evaluate sandbox requests. High-risk requests still require human review. The plugin learns from repeated decisions."
   }
 }

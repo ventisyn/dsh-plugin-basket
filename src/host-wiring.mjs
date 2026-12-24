@@ -22,7 +22,7 @@
  * 失败语义（全项目最重要的一条）：任何异常都收敛成「明确拒绝 + 说清原因」，
  * 绝不因为报错而假装删除成功，也绝不把内部故障说成「任务正在运行」。
  */
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
@@ -967,11 +967,11 @@ function safeCall(fn) {
 
 
 // ---------------------------------------------------------------------------
-// 自动审批门控（approve）
+// 自动授权门控（approve）
 // ---------------------------------------------------------------------------
 
 /**
- * 自动审批门控的数据目录：`$DSH_HOME/basket/approval`。
+ * 自动授权门控的数据目录：`$DSH_HOME/basket/approval`。
  *
  * 三个文件：`config.json`（规则，可热改）、`learning.json`（确认计数与样本）、`audit.log`（流水）。
  */
@@ -982,7 +982,7 @@ export function approvalDir() {
   return path.join(home, 'basket', 'approval')
 }
 
-/** 只有文件不存在才用默认值；损坏或不可读时不能默认开启审批。 */
+/** 只有文件不存在才用默认值；损坏或不可读时不能默认开启自动授权。 */
 function readJsonFile(file) {
   try {
     const data = JSON.parse(readFileSync(file, 'utf8'))
@@ -995,8 +995,12 @@ function readJsonFile(file) {
   }
 }
 
-/** 同目录排他创建；写入和关闭均成功后才替换。 */
 function writeJsonFile(file, value) {
+  return writeApprovalText(file, JSON.stringify(value, null, 2))
+}
+
+/** 同目录排他创建；写入和关闭均成功后才替换。更新预设前再核对原文。 */
+function writeApprovalText(file, text, original) {
   const temp = `${file}.${randomUUID()}.tmp`
   let owned = false
   try {
@@ -1004,9 +1008,12 @@ function writeJsonFile(file, value) {
     const fd = openSync(temp, 'wx', 0o600)
     owned = true
     try {
-      writeFileSync(fd, JSON.stringify(value, null, 2))
+      writeFileSync(fd, text)
     } finally {
       closeSync(fd)
+    }
+    if (original !== undefined && (!lstatSync(file).isFile() || readFileSync(file, 'utf8') !== original)) {
+      throw new Error('预设文件已变化')
     }
     renameSync(temp, file)
     return true
@@ -1078,7 +1085,7 @@ async function callJudgeModel(ctx, payload, config) {
 }
 
 /**
- * 建审批门控的运行时：读写配置 / 学习状态、写审计流水、调判定模型。
+ * 建自动授权门控的运行时：读写配置 / 学习状态、写审计流水、调判定模型。
  *
  * @param {any} ctx - cordis 上下文。
  * @param {{ judge?: Function, dshHome?: string }} [host] - 离线测试注入。
@@ -1148,7 +1155,7 @@ export function createApproveRuntime(ctx, host = {}) {
   return runtime
 }
 
-/** GET /api/basket/approve/status：组件探针 + 审批门控的当前状态。 */
+/** GET /api/basket/approve/status：组件探针 + 自动授权门控的当前状态。 */
 async function handleApproveStatus(ctx, runtime) {
   const config = runtime.config()
   runtime.state() // 学习文件损坏也会使审批转人工，不能报告为正常。
@@ -1174,7 +1181,7 @@ async function handleApproveStatus(ctx, runtime) {
   }
 }
 
-/** POST /api/basket/approve/config：界面上的「自动审批」总开关（只认 enabled）。 */
+/** POST /api/basket/approve/config：界面上的「自动授权」总开关（只认 enabled）。 */
 async function handleApproveConfig(ctx, runtime, payload, req) {
   assertTrustedJsonRequest(ctx, req, ERROR_CODES.requestDenied)
   if (payload === null || typeof payload !== 'object' || typeof payload.enabled !== 'boolean') {
@@ -1185,7 +1192,7 @@ async function handleApproveConfig(ctx, runtime, payload, req) {
   let saved = false
   try {
     saved = runtime.saveConfig(config)
-    if (!saved) throw new ControlError(ERROR_CODES.approvalStorage, '审批配置未保存')
+    if (!saved) throw new ControlError(ERROR_CODES.approvalStorage, '自动授权配置未保存')
   } finally {
     runtime.audit(`CONFIG  enabled=${config.enabled} saved=${saved}`)
   }
@@ -1232,17 +1239,40 @@ async function handleApprovalRequest(ctx, runtime, req, next) {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     runtime.audit(`ERROR   ${message}`)
-    ctx.logger?.warn?.(`${PLUGIN_NAME}: 审批门控出错，回退人工：${message}`)
+    ctx.logger?.warn?.(`${PLUGIN_NAME}: 自动授权门控出错，回退人工：${message}`)
     return ask()
   }
 }
 
+// rc.5 的自定义预设名称是静态字符串，不随语言切换。
+const approvePresetName = '自动授权 / Auto-authorization'
+const legacyDescription = '越界申请先由判定模型评估：可回补的自动放行，硬风险仍转人工。'
+const presetDescription = `${legacyDescription} A model reviews sandbox requests. High-risk actions require confirmation.`
+
+/** 仅迁移三代插件生成的原始模板；手写、重名或被改过的配置保持原样。 */
+function renameGeneratedPreset(text) {
+  const lines = text.split('\n')
+  const rows = lines.map(line => line.replace(/\r$/, ''))
+  const start = rows.findIndex(line => /^# ── 自动审批预设（(?:dsh-plugin-basket|dsh-plugin-besket|dsh-agent-control) 挂载时补上；改完重启生效）──────────$/.test(line))
+  if (start < 0 || rows.filter(line => /^\s*auto-approve:/.test(line)).length !== 1) return text
+  const key = rows.indexOf('      auto-approve:', start)
+  if (rows[start + 1] !== '- id: permission' || rows[start + 2] !== "  name: '@deepseek-ai/dsh-permission-presets'"
+    || rows[start + 3] !== '  config:' || rows[start + 4] !== '    presets:' || key < 0
+    || rows.slice(start + 5, key).some(line => !line.startsWith('      '))
+    || rows[key + 1] !== '        sandbox: workspace-write' || rows[key + 2] !== '        approval: ask'
+    || rows[key + 3] !== '        name: 自动审批') return text
+  lines[key + 3] = lines[key + 3].replace('自动审批', approvePresetName)
+  if (rows[key + 4] === `        description: "${legacyDescription}"`) {
+    lines[key + 4] = lines[key + 4].replace(legacyDescription, presetDescription)
+  }
+  return lines.join('\n')
+}
+
 /**
- * 自动审批预设的自举：profile 的 `cordis.patch.yml` 里没有 `auto-approve` 时，把
+ * 自动授权预设的自举：profile 的 `cordis.patch.yml` 里没有 `auto-approve` 时，把
  * `permission` 行的 presets 表补上（整行 config 覆盖，所以默认的两个预设也要重述）。
  *
- * 只在「patch 里根本没有 permission 行」时动手；已经有一块就返回 manual-required，
- * 不去改用户的 YAML（文本合并容易把注释或别的东西写坏）。
+ * 只在没有 permission 行时追加；已有配置只迁移插件生成的旧默认名称和说明。
  *
  * @param {any} ctx - cordis 上下文。
  * @returns {{ status: 'present' | 'written' | 'manual-required' | 'unavailable', patchPath?: string }} 结果。
@@ -1257,11 +1287,20 @@ export function ensureApprovePreset(ctx) {
   } catch {
     return { status: 'unavailable', patchPath }
   }
-  if (text.includes(APPROVE_PRESET)) return { status: 'present', patchPath }
+  if (text.includes(APPROVE_PRESET)) {
+    const updated = renameGeneratedPreset(text)
+    if (updated === text) return { status: 'present', patchPath }
+    try {
+      writeApprovalText(patchPath, updated, text)
+      return { status: 'written', patchPath }
+    } catch {
+      return { status: 'unavailable', patchPath }
+    }
+  }
   if (/^\s*- id:\s*permission\s*$/m.test(text)) return { status: 'manual-required', patchPath }
   const block = [
     '',
-    '# ── 自动审批预设（dsh-plugin-basket 挂载时补上；改完重启生效）──────────',
+    '# ── 自动授权预设（dsh-plugin-basket 挂载时补上；改完重启生效）──────────',
     '- id: permission',
     "  name: '@deepseek-ai/dsh-permission-presets'",
     '  config:',
@@ -1279,12 +1318,12 @@ export function ensureApprovePreset(ctx) {
     '      auto-approve:',
     '        sandbox: workspace-write',
     '        approval: ask',
-    '        name: 自动审批',
-    '        description: "越界申请先由判定模型评估：可回补的自动放行，硬风险仍转人工。"',
+    `        name: ${approvePresetName}`,
+    `        description: "${presetDescription}"`,
     '',
   ].join('\n')
   try {
-    writeFileSync(patchPath, text.endsWith('\n') ? text + block : text + '\n' + block)
+    writeApprovalText(patchPath, text.endsWith('\n') ? text + block : text + '\n' + block, text)
   } catch {
     return { status: 'unavailable', patchPath }
   }
@@ -1292,7 +1331,7 @@ export function ensureApprovePreset(ctx) {
 }
 
 /**
- * 装「自动审批门控」组件（approve）：approval/request 钩子 + 状态探针 + 开关路由 + 预设自举。
+ * 装「自动授权门控」组件（approve）：approval/request 钩子 + 状态探针 + 开关路由 + 预设自举。
  *
  * @param {any} ctx - cordis 上下文。
  * @param {{ judge?: Function, dshHome?: string }} [host] - 离线测试注入（判定模型 / 数据目录）。
@@ -1310,9 +1349,9 @@ export function applyApproveFeature(ctx, host) {
     if (preset.status === 'written') {
       ctx.logger?.info?.(`${PLUGIN_NAME}: 已把 auto-approve 预设写进 profile 的 cordis.patch.yml，重启后生效`)
     } else if (preset.status === 'manual-required') {
-      ctx.logger?.warn?.(`${PLUGIN_NAME}: profile 的 cordis.patch.yml 里已有一块 permission 配置，自动审批预设未写入；请手动把 auto-approve 加进它的 presets`)
+      ctx.logger?.warn?.(`${PLUGIN_NAME}: profile 的 cordis.patch.yml 里已有一块 permission 配置，自动授权预设未写入；请手动把 auto-approve 加进它的 presets`)
     }
   } catch {
-    // 预设自举失败只影响「自动审批」这条路，不影响别的东西；用户仍可手动配置。
+    // 预设自举失败只影响「自动授权」这条路，不影响别的东西；用户仍可手动配置。
   }
 }

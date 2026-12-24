@@ -1,5 +1,6 @@
 {
   "meta": {
-    "description": "列出会话、删掉会话。删的时候连磁盘目录、工作区记账和投影缓存一起清掉；只剩记账的幽灵会话也能清。"
+    "title": "Delete session",
+    "description": "Delete a session from the sidebar, including its files, workspace entry and cached projections. You can also remove stale entries for missing sessions."
   }
 }

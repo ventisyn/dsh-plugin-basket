@@ -1,5 +1,6 @@
 {
   "meta": {
-    "description": "热重启宿主进程，重启后自动接着干活；另有关闭实例的按钮，只从界面触发。"
+    "title": "Hot restart",
+    "description": "Restart DSH from Settings or let the agent request a restart and resume afterward. Only the interface offers shutdown."
   }
 }

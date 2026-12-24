@@ -1,5 +1,6 @@
 {
   "meta": {
-    "description": "Per-turn cost: how much a turn roughly cost, shown under each reply (token usage times a price table)."
+    "title": "Per-turn cost",
+    "description": "Show estimated costs below each reply based on token usage and model prices."
   }
 }

@@ -1,5 +1,6 @@
 {
   "meta": {
-    "description": "Completion alert: a short chime when a turn finishes, plus an optional system notification (cue, volume and permission are adjustable)."
+    "title": "Completion chime",
+    "description": "Play a chime when a turn finishes. Choose the sound and volume in Settings and optionally enable system notifications."
   }
 }

@@ -120,6 +120,9 @@ const STATE_SETTER = Symbol('fake-state-setter')
 
 /** 记账用的 React 替身：只实现组件真正用到的那部分。 */
 const fakeReact = {
+  useSyncExternalStore(subscribe, snapshot) {
+    return snapshot()
+  },
   createElement(type, props, ...children) {
     return { type, props: props ?? {}, children }
   },
@@ -365,7 +368,7 @@ test('apply 注册九条槽位条目（六个组件），且每个 list 槽位�
     // 轮次尾部两个条目：已删轮次的隐藏标记（turn）与每轮花费徽章（cost）。
     'conversation.chat.turnTail',
     'conversation.chat.turnTail',
-    // 设置页四节：热重启（restart）、任务完成提醒（notify）、每轮花费（cost）与自动审批（approve）。
+    // 设置页四节：热重启（restart）、任务完成提醒（notify）、每轮花费（cost）与自动授权（approve）。
     'settings.section',
     'settings.section',
     'settings.section',
@@ -1368,6 +1371,7 @@ test('轮次删除弹窗里指认目标的那一句也走词表（英文界面�
   }
 
   const english = describeWith('en-US', {})
+  assert.equal(describeWith('ja-JP', {}), english, '没有语言服务时，日语浏览器也应回退英文')
   assert.ok(english.includes('msg-i18n'), '要指认到那条回复的 id')
   assert.doesNotMatch(english, /[\u4e00-\u9fff]/, '★ 英文界面的弹窗正文不该有中文')
 
@@ -1738,6 +1742,48 @@ test('设置页注册成 settings.section（list 槽位：id 必填、order 排�
   assert.ok(label.length > 0, '页签名不能是空串（导航上会是一行空白）')
   assert.equal(entry.options.label(), label, 'thunk 必须可以重复读取')
   assert.equal(typeof entry.component, 'function')
+})
+
+test('DSH 设置优先于中文浏览器，已挂载的页签、菜单和按钮随语言切换', async (t) => {
+  let active = 'zh-CN'
+  let changed, dictionaries, dispose, currentLabel
+  const locale = {
+    getSnapshot: () => ({ active }),
+    subscribe(fn) { changed = fn; return () => { changed = undefined } },
+    register(ns, dicts) { dictionaries = dicts; return () => {} },
+  }
+  const ctx = makeContext({ locale })
+  const cleanups = []
+  ctx.effect = (fn) => { cleanups.push(fn()) }
+  const previous = fakeReact.useSyncExternalStore
+  t.after(() => {
+    fakeReact.useSyncExternalStore = previous
+    dispose?.()
+    for (const cleanup of cleanups.reverse()) if (typeof cleanup === 'function') cleanup()
+  })
+  await loaded.apply(ctx)
+  assert.deepEqual(Object.keys(dictionaries.en).sort(), Object.keys(dictionaries.zh).sort())
+  for (const text of Object.values(dictionaries.en)) assert.doesNotMatch(text, /\p{Script=Han}/u)
+  const sections = registrations.filter((entry) => entry.name === 'settings.section')
+  const button = registrations.find((entry) => entry.name === 'conversation.chat.assistant-actions')
+  const render = () => {
+    const tree = renderComponent(button.component, {})
+    currentLabel = findElement(tree, (el) => el.props?.['aria-label'])?.props['aria-label']
+  }
+  fakeReact.useSyncExternalStore = (subscribe, snapshot) => {
+    dispose ??= subscribe(render)
+    return snapshot()
+  }
+  render()
+  for (active of ['zh-CN', 'en', 'ja', 'fr-FR', 'zh-Hant']) {
+    changed()
+    const chinese = active.startsWith('zh')
+    assert.deepEqual(sections.map(({ options }) => options.label()), chinese
+      ? ['热重启', '任务完成提醒', '每轮花费', '自动授权']
+      : ['Hot restart', 'Completion chime', 'Per-turn cost', 'Auto-authorization'])
+    assert.equal(menuContributions[0].resolve({})[0].label, chinese ? '删除会话…' : 'Delete session…')
+    assert.equal(currentLabel, dictionaries[chinese ? 'zh' : 'en']['button.deleteTurn'])
+  }
 })
 
 test('重启态机：idle → confirming → requested → shutting-down → starting → reconnecting → done', () => {
@@ -3202,7 +3248,7 @@ for (const failPost of [true, false]) {
       assert.equal(writes, 1)
       const result = renderComponent(component, {})
       assert.equal(findNodes(result, n => typeof n.props?.checked === 'boolean').length, 0)
-      assert.match(JSON.stringify(result), failPost ? /无法确认保存结果.*storage error/ : /读不到自动审批的状态.*storage error/)
+      assert.match(JSON.stringify(result), failPost ? /无法确认保存结果.*storage error/ : /读不到自动授权的状态.*storage error/)
     } finally { copy.restore() }
   })
 }
@@ -3237,9 +3283,9 @@ test('组件探针：只关掉重启时，设置页不注册、重启界面不�
       'settings.section',
       'settings.section',
       'shell.overlay',
-    ], '★ 关掉重启后设置页只剩提醒、花费与自动审批三节')
+    ], '★ 关掉重启后设置页只剩提醒、花费与自动授权三节')
     assert.equal(registrations.filter((entry) => entry.name === 'settings.section').length, 3,
-      '关掉重启就只剩提醒、花费与自动审批三节')
+      '关掉重启就只剩提醒、花费与自动授权三节')
     assert.equal(registrations.some((entry) => entry.options.id === 'basket-restart'), false,
       '★ 关掉重启就不该注册热重启那一节')
     assert.deepEqual(globalThis.window.__dshBasket.features(), {

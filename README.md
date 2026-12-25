@@ -149,7 +149,7 @@ DeepSeek Harness（DSH）插件：把三件会改变实例现状的**破坏性�
 - **fail-safe**：判定调用超时 / 失败 / 输出解析不了 / 任何异常，一律 `next()` 交回人工。
 - **历史参考**：`neutral` 经人工批准达到 `confirmThreshold`（默认 3）且理由指纹匹配时，会给模型一条提示。历史确认和旧 `allowRules` 都不能跳过审核。人工拒绝产生的 `denyRules` 仍会让匹配项直接转人工。
 - **数据**在 `$DSH_HOME/basket/approval/`：`config.json`（规则，热改）、`learning.json`（计数与样本）、`audit.log`（决策流水）。
-- **预设自举**：启动时如果 profile 的 `cordis.patch.yml` 里没有 `permission` 行，就补一块带 `auto-approve` 的 presets 表（默认两个预设一起重述）；已有 `permission` 行但缺少该预设时不自动追加，只记一条警告。写完要**重启**才能在权限下拉里看到「自动授权」。DSH 的自定义预设名称和说明是固定字符串，不随界面语言切换：显示名为中文「自动授权」，说明为中英双语。升级时只更新可识别的插件旧默认名称（包括上一版的「自动授权 / Auto-authorization」）和说明，不覆盖自定义文案。
+- **预设自举**：启动时如果 profile 的 `cordis.patch.yml` 里没有 `permission` 行，就补一块带 `auto-approve` 的 presets 表（默认两个预设一起重述）；已有 `permission` 行但缺少该预设时不自动追加，只记一条警告。写完要**重启**才能在权限下拉里看到「自动授权」。DSH 的自定义预设名称和说明是固定字符串：配置里的默认名为中文「自动授权」，说明为中英双语；插件客户端会跟随界面语言改写**默认名**的显示（中文「自动授权」，其他语言回退 `Auto-authorization`），覆盖权限触发器、权限菜单与设置页的「会话默认权限」，自定义预设名保持原样。升级时只更新可识别的插件旧默认名称（包括上一版的「自动授权 / Auto-authorization」）和说明，不覆盖自定义文案。
 - **设置页「自动授权」一节**：显示判定模型 / 阈值 / 规则数 / 预设是否就绪，并有一个总开关（`POST /api/basket/approve/config` → `config.json` 的 `enabled`）。
 - 路由：`GET /api/basket/approve/status`（探针 + 状态）、`POST /api/basket/approve/config`。
 

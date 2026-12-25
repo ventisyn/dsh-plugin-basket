@@ -246,5 +246,5 @@ dsh plugin --profile <profile 名> remove <占用了同名槽位的插件>
 - 缺文件使用默认值；读取失败或检测到损坏时保留原文，审批转人工。等待模型或人工返回后重读配置和学习数据，再决定是否放行或合并学习记录。各 JSON 文件分别用同目录临时文件替换，不提供跨文件事务或跨进程锁。
 - 审批路由遇到存储错误返回 HTTP 500 `APPROVAL_STORAGE_FAILED`。客户端保存后重新读取状态；保存或读回失败时显示错误，不把旧开关当作当前值。
 - 路由（`auth` 用宿主默认 required）：`GET /api/basket/approve/status`（同时是 approve 行的探针）、`POST /api/basket/approve/config`（只认 `{ enabled: boolean }`，走 `assertTrustedJsonRequest`）。
-- 预设自举：`ensureApprovePreset(ctx)` 经 `profileContext.patchPath` 往 profile `cordis.patch.yml` 追加 `permission` 行的 presets（仅当 patch 里没有 `permission` 行）；`presets` 是整行 config 替换，所以默认两个预设也要重述。已有 `permission` 行但缺少该预设 → `manual-required`。自定义预设显示名固定为「自动授权」（不随界面语言切换），升级时只迁移插件生成的旧默认名（`自动审批`、`自动授权 / Auto-authorization`）及默认说明，不改预设 ID 或用户自定义文案。
+- 预设自举：`ensureApprovePreset(ctx)` 经 `profileContext.patchPath` 往 profile `cordis.patch.yml` 追加 `permission` 行的 presets（仅当 patch 里没有 `permission` 行）；`presets` 是整行 config 替换，所以默认两个预设也要重述。已有 `permission` 行但缺少该预设 → `manual-required`。配置里的默认名固定为中文「自动授权」，说明固定为中英双语；宿主的自定义预设不会自动本地化。客户端 `attachApproveGlyph()` 在宿主语言变化时把**默认名**的可见文本在权限触发器、权限菜单与设置页「会话默认权限」中改写为中文「自动授权」或其余语言回退 `Auto-authorization`，同时更新触发器的无障碍名称；非默认的自定义名不改写，刷新/卸载时还原文本并撤销标记。升级时服务端只迁移插件生成的旧默认名（`自动审批`、`自动授权 / Auto-authorization`）及默认说明，不改预设 ID 或用户自定义文案。
 - 客户端：设置节 `settings.section` / id `basket-approve` / order 530；探针 `approve/status`。

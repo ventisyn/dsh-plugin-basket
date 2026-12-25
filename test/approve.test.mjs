@@ -538,7 +538,7 @@ test('ensureApprovePreset：没有 permission 行时补写 presets 块；第二�
   assert.equal(ensureApprovePreset(ctx).status, 'written')
   const text = readFileSync(patch, 'utf8')
   assert.match(text, /^# Web template\s+# ──/)
-  assert.match(text, /auto-approve:\n        sandbox: workspace-write\n        approval: ask\n        name: 自动授权 \/ Auto-authorization\n/)
+  assert.match(text, /auto-approve:\n        sandbox: workspace-write\n        approval: ask\n        name: 自动授权\n/)
   assert.match(text, /id: permission/)
   assert.equal(ensureApprovePreset(ctx).status, 'present')
 
@@ -549,7 +549,7 @@ test('ensureApprovePreset：没有 permission 行时补写 presets 块；第二�
   assert.equal(ensureApprovePreset(ctx2).status, 'manual-required')
 })
 
-test('ensureApprovePreset：仅更新插件生成的旧默认名称，保留换行、其他配置及自定义名', (t) => {
+test('ensureApprovePreset：仅更新插件生成的旧默认名称（含双语版），保留换行、其他配置及自定义名', (t) => {
   const patchPath = path.join(tempHome(t), 'cordis.patch.yml')
   const ctx = { profileContext: { patchPath } }
   writeFileSync(patchPath, '- id: other\n  name: 自动审批\n')
@@ -557,7 +557,7 @@ test('ensureApprovePreset：仅更新插件生成的旧默认名称，保留换�
   const updated = readFileSync(patchPath, 'utf8').replace('自动授权预设', '自动审批预设').replaceAll('\n', '\r\n')
   assert.match(updated, /High-risk actions require confirmation/)
   const old = updated.replace(/ A model reviews[^"\r\n]+/, '')
-    .replace('自动授权 / Auto-authorization', '自动审批')
+    .replace('        name: 自动授权\r\n', '        name: 自动审批\r\n')
   for (const plugin of ['dsh-plugin-basket', 'dsh-plugin-besket', 'dsh-agent-control']) {
     const input = old.replace('dsh-plugin-basket', plugin)
     writeFileSync(patchPath, input)
@@ -565,7 +565,17 @@ test('ensureApprovePreset：仅更新插件生成的旧默认名称，保留换�
     assert.equal(readFileSync(patchPath, 'utf8'), updated.replace('dsh-plugin-basket', plugin))
     assert.equal(ensureApprovePreset(ctx).status, 'present')
   }
+  // v3.0.2 生成的固定双语名称也要迁移；新、旧两种注释头都要认。
+  for (const header of ['自动审批预设', '自动授权预设']) {
+    const bilingual = updated.replace('自动审批预设', header)
+      .replace('        name: 自动授权\r\n', '        name: 自动授权 / Auto-authorization\r\n')
+    writeFileSync(patchPath, bilingual)
+    assert.equal(ensureApprovePreset(ctx).status, 'written')
+    assert.equal(readFileSync(patchPath, 'utf8'), updated.replace('自动审批预设', header))
+    assert.equal(ensureApprovePreset(ctx).status, 'present')
+  }
   for (const input of [old.replace('        name: 自动审批', '        name: 自动审批（自定义）'),
+    updated.replace('        name: 自动授权\r\n', '        name: 自动授权 / Auto-authorization（自定义）\r\n'),
     old.replace('dsh-plugin-basket', 'other'), old + '      auto-approve:\r\n        name: 自定义\r\n']) {
     writeFileSync(patchPath, input)
     assert.equal(ensureApprovePreset(ctx).status, 'present')

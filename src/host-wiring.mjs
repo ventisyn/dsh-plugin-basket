@@ -1320,23 +1320,25 @@ async function handleApprovalRequest(ctx, runtime, req, next) {
 }
 
 // rc.5 的自定义预设名称是静态字符串，不随语言切换。
-const approvePresetName = '自动授权 / Auto-authorization'
+const approvePresetName = '自动授权'
+const legacyPresetNames = ['自动审批', '自动授权 / Auto-authorization']
 const legacyDescription = '越界申请先由判定模型评估：可回补的自动放行，硬风险仍转人工。'
 const presetDescription = '判定模型核对任务与参数，仅单次放行必要、最小且低风险的权限。 A model checks necessity, scope and risk for each request. High-risk actions require confirmation.'
 
-/** 仅迁移三代插件生成的原始模板；手写、重名或被改过的配置保持原样。 */
+/** 仅迁移插件生成的原始模板与旧默认名；手写、重名或被改过的配置保持原样。 */
 function renameGeneratedPreset(text) {
   const lines = text.split('\n')
   const rows = lines.map(line => line.replace(/\r$/, ''))
-  const start = rows.findIndex(line => /^# ── 自动审批预设（(?:dsh-plugin-basket|dsh-plugin-besket|dsh-agent-control) 挂载时补上；改完重启生效）──────────$/.test(line))
+  const start = rows.findIndex(line => /^# ── 自动(?:审批|授权)预设（(?:dsh-plugin-basket|dsh-plugin-besket|dsh-agent-control) 挂载时补上；改完重启生效）──────────$/.test(line))
   if (start < 0 || rows.filter(line => /^\s*auto-approve:/.test(line)).length !== 1) return text
   const key = rows.indexOf('      auto-approve:', start)
   if (rows[start + 1] !== '- id: permission' || rows[start + 2] !== "  name: '@deepseek-ai/dsh-permission-presets'"
     || rows[start + 3] !== '  config:' || rows[start + 4] !== '    presets:' || key < 0
     || rows.slice(start + 5, key).some(line => !line.startsWith('      '))
     || rows[key + 1] !== '        sandbox: workspace-write' || rows[key + 2] !== '        approval: ask'
-    || rows[key + 3] !== '        name: 自动审批') return text
-  lines[key + 3] = lines[key + 3].replace('自动审批', approvePresetName)
+    || !rows[key + 3].startsWith('        name: ')
+    || !legacyPresetNames.includes(rows[key + 3].slice('        name: '.length))) return text
+  lines[key + 3] = '        name: ' + approvePresetName + (lines[key + 3].endsWith('\r') ? '\r' : '')
   if (rows[key + 4] === `        description: "${legacyDescription}"`) {
     lines[key + 4] = lines[key + 4].replace(legacyDescription, presetDescription)
   }

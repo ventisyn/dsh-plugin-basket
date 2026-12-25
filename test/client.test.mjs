@@ -3314,12 +3314,13 @@ test('自动授权图标只装饰唯一匹配的权限按钮和对应菜单，�
   const disabled = await loadBundleCopy('glyph-off', async () => ({ ok: false }))
   const original = globalThis.document
   const Observer = globalThis.MutationObserver
-  let mutate, refresh, dispose, sheet
+  let mutate, refresh, dispose, sheet, catalogReply
   let stops = 0
   const marker = 'data-basket-approve-glyph'
   const anchorName = '--dsh-menu-trigger-r1'
   const option = { value: 'auto-approve', name: 'fast-check' }
   const options = [option]
+  catalogReply = { ok: true, value: { options } }
   const row = (name = 'Fast Check') => ({
     textContent: name, firstElementChild: { textContent: name },
     setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] },
@@ -3352,7 +3353,7 @@ test('自动授权图标只装饰唯一匹配的权限按钮和对应菜单，�
         locale: { bind: () => (_, { name }) => 'Mode: ' + name },
         get: () => ({ generation: { getSnapshot: () => ({ id: 1 }), subscribe: () => () => stops++ } }),
         remote: {
-          permissionPresets: { catalog: async () => ({ options }) },
+          permissionPresets: { catalog: async () => catalogReply },
           $on(_, fn) { refresh = fn; return () => stops++ },
         },
       })
@@ -3380,6 +3381,15 @@ test('自动授权图标只装饰唯一匹配的权限按钮和对应菜单，�
     assert.equal(item[marker], undefined)
     options.pop()
     await refresh()
+    assert.equal(item[marker], 'item')
+    catalogReply = { ok: false, error: { code: 'UNAVAILABLE', message: '目录暂不可读' } }
+    await refresh()
+    assert.equal(item[marker], undefined, '目录读取失败时要撤销旧标记')
+    assert.equal(button[marker], undefined)
+    button.textContent = 'Fast Check'
+    catalogReply = { ok: true, value: { options } }
+    await refresh()
+    assert.equal(button[marker], 'trigger')
     assert.equal(item[marker], 'item')
     const pending = refresh()
     dispose()

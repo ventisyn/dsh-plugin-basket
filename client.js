@@ -4589,8 +4589,10 @@ let clientCtx
       sync()
       if (!generation.getSnapshot()) return
       try {
-        const { options } = await ctx.remote.permissionPresets.catalog()
+        const result = await ctx.remote.permissionPresets.catalog()
         if (request !== epoch) return
+        if (!result?.ok || !Array.isArray(result.value?.options)) return
+        const { options } = result.value
         // 与宿主对自定义短横线名称的展示规则一致。
         const names = options.map(({ name }) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)
           ? name.replace(/(^|-)(.)/g, (_, dash, first) => (dash ? ' ' : '') + first.toUpperCase()) : name)

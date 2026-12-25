@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-basket",
-  "version": "0.3.0-rc.5-v3.0.3",
+  "version": "0.3.0-rc.5-v3.0.4",
   "description": "Session and turn deletion, hot restart, completion alerts, per-turn cost estimates and optional Auto-authorization for DeepSeek Harness.",
   "type": "module",
   "license": "MIT",

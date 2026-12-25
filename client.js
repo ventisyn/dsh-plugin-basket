@@ -1660,6 +1660,7 @@
     'cost.pricing.invalid': '这不是合法的 JSON 对象，没有保存。',
     'approve.sectionLabel': '自动授权',
     'approve.title': '自动授权',
+    'approve.presetName': '自动授权',
     'approve.intro': '选中「自动授权」后，判定模型会收到本轮任务、工具参数和申请理由。只有确有必要、权限范围最小且风险低的操作才会单次放行。涉及删除、凭据、远程、系统、批量操作或无法判断时，仍由你确认。',
     'approve.enabled.title': '启用自动授权门控',
     'approve.enabled.desc': '关掉后，即使会话选了「自动授权」预设，所有越界申请也都走人工审批。',
@@ -1866,6 +1867,7 @@
     'cost.pricing.invalid': 'That is not a valid JSON object, so nothing was saved.',
     'approve.sectionLabel': 'Auto-authorization',
     'approve.title': 'Auto-authorization',
+    'approve.presetName': 'Auto-authorization',
     'approve.intro': 'With Auto-authorization selected, the judge model receives the current task, tool arguments and reason. It grants one-time access only for necessary, minimally scoped, low-risk actions. Deletions, credentials, remote actions, system changes, bulk operations and uncertain cases still need your confirmation.',
     'approve.enabled.title': 'Enable auto-authorization',
     'approve.enabled.desc': 'When off, all requests to go beyond the sandbox require your confirmation, even with Auto-authorization selected.',
@@ -4536,6 +4538,7 @@ let clientCtx
     const mode = ctx.locale.bind('permission.access')
     const trigger = 'span[style*="--dsh-menu-trigger-"] > button[aria-label]'
     const menu = '[role="menu"][data-anchor-side="top"]'
+    const picker = 'button[aria-haspopup="menu"]'
     const marker = 'data-basket-approve-glyph'
     const style = document.createElement('style')
     const shield = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.3 14 3.6V7c0 3.6-2.6 6.2-6 7.7C4.6 13.2 2 10.6 2 7V3.6Z"/><path d="m5.2 7.8 1.9 1.9 3.8-4"/></svg>'
@@ -4551,40 +4554,142 @@ let clientCtx
     let label
     let epoch = 0
     const marked = new Set()
+    /** 插件默认预设名是固定字符串；非中文界面下由客户端改写显示文本。 */
+    const localizedTriggers = new Set()
+    /** 被改写过的文字节点及其原值；卸载、关闭或目录变化时还原。 */
+    const changedLabels = new Map()
+    const changedPickerNodes = new Map()
+
+    function setLabelSpan(span, value) {
+      if (!span) return
+      const entry = changedLabels.get(span)
+      if (span.textContent === value) {
+        if (entry !== undefined) entry.applied = value
+        return
+      }
+      if (entry !== undefined) entry.applied = value
+      else changedLabels.set(span, { original: span.textContent, applied: value })
+      span.textContent = value
+    }
+
+    function matchesPresetLabel(element, rawLabel, shownLabel) {
+      if (!element) return false
+      const value = element.textContent
+      const entry = changedLabels.get(element)
+      return value === rawLabel || value === shownLabel || (entry !== undefined && entry.applied === value)
+    }
+
+    function restoreLocalized() {
+      for (const [span, entry] of changedLabels) {
+        if (span.textContent === entry.applied && entry.applied !== entry.original) span.textContent = entry.original
+      }
+      changedLabels.clear()
+      for (const [, entry] of changedPickerNodes) {
+        if (entry.node.nodeValue === entry.applied && entry.applied !== entry.original) entry.node.nodeValue = entry.original
+      }
+      changedPickerNodes.clear()
+      if (label) {
+        for (const button of localizedTriggers) {
+          if (button.isConnected === false) continue
+          button.setAttribute('aria-label', mode('mode', { name: label }))
+        }
+      }
+      localizedTriggers.clear()
+    }
+
+    function localizePicker(button, rawLabel, shownLabel) {
+      const previous = changedPickerNodes.get(button)
+      for (const node of [...(button.childNodes ?? [])]) {
+        if (node.nodeType !== 3) continue
+        const trimmed = node.nodeValue.trim()
+        const ours = previous?.node === node && node.nodeValue === previous.applied
+        if (trimmed !== rawLabel && trimmed !== shownLabel && !ours) continue
+        if (trimmed === shownLabel) {
+          if (previous?.node === node) previous.applied = node.nodeValue
+          continue
+        }
+        const leading = node.nodeValue.match(/^\s*/)[0]
+        const trailing = node.nodeValue.match(/\s*$/)[0]
+        const applied = leading + shownLabel + trailing
+        if (previous?.node === node) previous.applied = applied
+        else changedPickerNodes.set(button, { node, original: node.nodeValue, applied })
+        node.nodeValue = applied
+      }
+    }
+
     function sync() {
       for (const node of marked) node.removeAttribute(marker)
       marked.clear()
       if (!label) return
+      const canLocalize = label === '自动授权'
+      const shown = canLocalize ? translate('approve.presetName') : label
+      const rawAria = mode('mode', { name: label })
+      const shownAria = mode('mode', { name: shown })
       const anchors = new Set()
+      const activeTriggers = new Set()
       for (const button of document.querySelectorAll(trigger)) {
-        const name = button.textContent
         const anchor = button.parentElement.style.anchorName
-        if (!anchor?.startsWith('--dsh-menu-trigger-') || button.getAttribute('aria-label') !== mode('mode', { name })) continue
+        if (!anchor?.startsWith('--dsh-menu-trigger-')) continue
+        const text = button.textContent
+        const aria = button.getAttribute('aria-label')
+        const permissionTrigger = aria === mode('mode', { name: text })
+          || aria === rawAria || aria === shownAria || localizedTriggers.has(button)
+        if (!permissionTrigger) continue
         anchors.add(anchor)
-        if (name === label && button.children.length === 2 && button.firstElementChild.textContent === label) {
+        if (button.children.length !== 2) continue
+        const first = button.firstElementChild
+        if (!matchesPresetLabel(first, label, shown)) continue
+        if (aria !== rawAria && aria !== shownAria && !localizedTriggers.has(button)) continue
+        activeTriggers.add(button)
+        if (canLocalize) {
+          if (first.textContent !== shown) setLabelSpan(first, shown)
+          if (aria !== shownAria) button.setAttribute('aria-label', shownAria)
+          localizedTriggers.add(button)
+        }
+        if (first.textContent === shown) {
           button.setAttribute(marker, 'trigger')
           marked.add(button)
         }
       }
+      for (const button of localizedTriggers) {
+        if (!activeTriggers.has(button)) localizedTriggers.delete(button)
+      }
       for (const panel of document.querySelectorAll(menu)) {
         if (!anchors.has(panel.style.positionAnchor)) continue
         for (const row of panel.querySelectorAll('button[role="menuitem"]')) {
-          if (row.firstElementChild?.textContent !== label || row.textContent !== label) continue
+          const span = row.firstElementChild
+          const text = span?.textContent
+          if (!matchesPresetLabel(span, label, shown) || row.textContent !== text) continue
+          if (canLocalize && text !== shown) setLabelSpan(span, shown)
           row.setAttribute(marker, 'item')
           marked.add(row)
         }
       }
+      if (!canLocalize) return
+      // 设置页「会话默认权限」的下拉复用同一套菜单项，但它不挂在提示器锚点上。
+      for (const row of document.querySelectorAll('button[role="menuitem"]')) {
+        if (marked.has(row)) continue
+        const span = row.firstElementChild
+        const text = span?.textContent
+        if (!matchesPresetLabel(span, label, shown) || row.textContent !== text) continue
+        if (text !== shown) setLabelSpan(span, shown)
+      }
+      for (const button of document.querySelectorAll(picker)) localizePicker(button, label, shown)
     }
     // 流式正文变化不应反复扫描整页。宿主换选项时会更新 aria-label，菜单通常整块挂载。
-    const relevant = `${trigger}, ${menu}`
+    const relevant = `${trigger}, [role="menu"], ${picker}`
     const observer = new MutationObserver((records) => {
-      if (records.some(({ target, addedNodes, removedNodes }) => target.closest(relevant)
-        || [...addedNodes, ...removedNodes].some((node) => node.matches?.(relevant) || node.querySelector?.(relevant)))) sync()
+      if (records.some(({ target, addedNodes = [], removedNodes = [] }) => {
+        const element = typeof target.closest === 'function' ? target : target.parentElement
+        return element?.closest?.(relevant)
+          || [...addedNodes, ...removedNodes].some((node) => node.matches?.(relevant) || node.querySelector?.(relevant))
+      })) sync()
     })
     const generation = ctx.get('connection').generation
     async function refresh() {
       const request = ++epoch
       observer.disconnect()
+      restoreLocalized()
       label = undefined
       sync()
       if (!generation.getSnapshot()) return
@@ -4599,7 +4704,7 @@ let clientCtx
         const name = names[options.findIndex(({ value }) => value === 'auto-approve')]
         if (!name || names.indexOf(name) !== names.lastIndexOf(name)) return
         label = name
-        observer.observe(document.body, { subtree: true, childList: true, attributeFilter: ['aria-label', 'role'] })
+        observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributeFilter: ['aria-label', 'role'] })
         sync()
       } catch {
         // 目录暂不可读时保持原生外观，等重连或下次目录更新。
@@ -4607,12 +4712,15 @@ let clientCtx
     }
     const offCatalog = ctx.remote.$on('permission-presets/catalog-changed', refresh)
     const offConnection = generation.subscribe(refresh)
+    const offLocale = localeService?.subscribe?.(() => sync())
     void refresh()
     return () => {
       ++epoch
       offCatalog()
       offConnection()
+      offLocale?.()
       observer.disconnect()
+      restoreLocalized()
       label = undefined
       sync()
       style.remove()

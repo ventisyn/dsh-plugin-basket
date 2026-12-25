@@ -3405,6 +3405,143 @@ test('自动授权图标只装饰唯一匹配的权限按钮和对应菜单，�
   }
 })
 
+test('自动授权预设名随宿主语言改写，并在切回、卸载时还原（含设置页默认权限）', async () => {
+  const copy = await loadBundleCopy('permission-label-locale', async (url) => ({
+    ok: url.endsWith('/approve/status'), json: async () => ({ ok: true }),
+  }))
+  const originalDocument = globalThis.document
+  const Observer = globalThis.MutationObserver
+  let lang = 'zh-CN'
+  let mutate, dispose, sheet
+  const localeListeners = new Set()
+  const locale = {
+    register: () => () => {},
+    getSnapshot: () => ({ active: lang }),
+    subscribe(fn) { localeListeners.add(fn); return () => localeListeners.delete(fn) },
+  }
+  const permissionMode = (key, params) => key === 'mode'
+    ? (lang.startsWith('zh') ? '访问模式，当前：' : 'Access mode, current: ') + params.name
+    : key
+  const attrs = (initial = {}) => {
+    const values = { ...initial }
+    return {
+      getAttribute: (key) => values[key] ?? null,
+      setAttribute: (key, value) => { values[key] = value },
+      removeAttribute: (key) => { delete values[key] },
+    }
+  }
+  const anchorName = '--dsh-menu-trigger-l10n'
+  const triggerSpan = { textContent: '自动授权' }
+  const trigger = {
+    ...attrs({ 'aria-label': '访问模式，当前：自动授权' }),
+    children: [triggerSpan, { textContent: '' }],
+    parentElement: { style: { anchorName } },
+    get firstElementChild() { return this.children[0] },
+    get textContent() { return this.children.map((child) => child.textContent).join('') },
+  }
+  const menuSpan = { textContent: '自动授权' }
+  const menuItem = {
+    ...attrs(),
+    firstElementChild: menuSpan,
+    get textContent() { return this.firstElementChild.textContent },
+  }
+  const pickerSpan = { textContent: '自动授权' }
+  const pickerItem = {
+    ...attrs(),
+    firstElementChild: pickerSpan,
+    get textContent() { return this.firstElementChild.textContent },
+  }
+  const pickerText = { nodeType: 3, nodeValue: '自动授权' }
+  const picker = { ...attrs(), childNodes: [pickerText, { nodeType: 1 }] }
+  pickerText.parentElement = picker
+  picker.closest = () => picker
+  const panel = { style: { positionAnchor: anchorName }, querySelectorAll: () => [menuItem] }
+  globalThis.document = {
+    body: {},
+    head: { append(node) { sheet = node } },
+    createElement: () => ({ textContent: '', remove() { sheet = undefined } }),
+    querySelectorAll: (selector) => {
+      if (selector.includes('--dsh-menu-trigger-')) return [trigger]
+      if (selector === '[role="menu"][data-anchor-side="top"]') return [panel]
+      if (selector === 'button[role="menuitem"]') return [menuItem, pickerItem]
+      if (selector === 'button[aria-haspopup="menu"]') return [picker]
+      return []
+    },
+  }
+  globalThis.MutationObserver = class {
+    constructor(callback) { mutate = callback }
+    observe() {}
+    disconnect() {}
+  }
+  try {
+    const ctx = makeContext({ locale })
+    const inject = ctx.inject
+    ctx.inject = (names, callback) => {
+      if (!names.includes('remote.permissionPresets')) return inject(names, callback)
+      callback({
+        effect(fn) { dispose = fn() },
+        locale: { bind: () => permissionMode },
+        get: () => ({ generation: { getSnapshot: () => ({ id: 1 }), subscribe: () => () => {} } }),
+        remote: {
+          permissionPresets: { catalog: async () => ({ ok: true, value: { options: [{ value: 'auto-approve', name: '自动授权' }] } }) },
+          $on: () => () => {},
+        },
+      })
+    }
+    const setLang = (next) => { lang = next; for (const fn of localeListeners) fn() }
+    await copy.apply(ctx)
+    await flush()
+    assert.equal(triggerSpan.textContent, '自动授权')
+    assert.equal(menuSpan.textContent, '自动授权')
+    assert.equal(pickerSpan.textContent, '自动授权')
+    assert.equal(trigger.getAttribute('data-basket-approve-glyph'), 'trigger')
+    assert.equal(menuItem.getAttribute('data-basket-approve-glyph'), 'item')
+    assert.equal(pickerItem.getAttribute('data-basket-approve-glyph'), null)
+
+    trigger.setAttribute('aria-label', 'Access mode, current: 自动授权')
+    setLang('en-US')
+    assert.equal(triggerSpan.textContent, 'Auto-authorization')
+    assert.equal(trigger.getAttribute('aria-label'), 'Access mode, current: Auto-authorization')
+    assert.equal(menuSpan.textContent, 'Auto-authorization')
+    assert.equal(pickerSpan.textContent, 'Auto-authorization')
+    assert.equal(pickerItem.textContent, 'Auto-authorization')
+    assert.equal(pickerText.nodeValue, 'Auto-authorization')
+    assert.equal(pickerItem.getAttribute('data-basket-approve-glyph'), null)
+    // 宿主自己把选择器文本改回原值（characterData）时，观察器也要重新本地化。
+    pickerText.nodeValue = '自动授权'
+    mutate([{ target: pickerText, addedNodes: [], removedNodes: [] }])
+    assert.equal(pickerText.nodeValue, 'Auto-authorization')
+
+    // 宿主换回中文时，可能先把触发器 aria-label 重置成旧语言的文案；插件仍应更新并还原。
+    trigger.setAttribute('aria-label', '访问模式，当前：自动授权')
+    setLang('zh-CN')
+    assert.equal(triggerSpan.textContent, '自动授权')
+    assert.equal(trigger.getAttribute('aria-label'), '访问模式，当前：自动授权')
+    assert.equal(menuSpan.textContent, '自动授权')
+    assert.equal(pickerSpan.textContent, '自动授权')
+    assert.equal(pickerItem.textContent, '自动授权')
+    assert.equal(pickerText.nodeValue, '自动授权')
+    assert.equal(sheet !== undefined, true)
+
+    setLang('en-US')
+    trigger.setAttribute('aria-label', 'Access mode, current: 自动授权')
+    assert.equal(triggerSpan.textContent, 'Auto-authorization')
+    dispose()
+    assert.equal(triggerSpan.textContent, '自动授权')
+    assert.equal(trigger.getAttribute('data-basket-approve-glyph'), null)
+    assert.equal(trigger.getAttribute('aria-label'), 'Access mode, current: 自动授权')
+    assert.equal(menuSpan.textContent, '自动授权')
+    assert.equal(pickerSpan.textContent, '自动授权')
+    assert.equal(pickerText.nodeValue, '自动授权')
+    assert.equal(sheet, undefined)
+  } finally {
+    if (originalDocument === undefined) delete globalThis.document
+    else globalThis.document = originalDocument
+    globalThis.MutationObserver = Observer
+    copy.restore()
+  }
+})
+
 test('组件探针：全部探不到（网络错误）时一个槽位都不注册，方向是「少显示」', async () => {
   const copy = await loadBundleCopy('probe-all-off', async () => {
     throw new Error('探针请求失败')

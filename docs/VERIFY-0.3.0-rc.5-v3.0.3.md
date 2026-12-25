@@ -1,4 +1,4 @@
-# 0.3.0-rc.5-v3.0.3 · 自动授权盾牌图标修复（隔离实例复验）
+# 0.3.0-rc.5-v3.0.3 · 自动授权盾牌图标修复与中文显示名调整（隔离实例复验）
 
 ## 发布后隔离补验（0.3.0-rc.5-v3.0.2）
 
@@ -20,6 +20,14 @@
   - 恢复：切回 Workspace Write、切回中文，`lang=zh-CN`，触发器为「访问模式，当前：工作区内修改」且无标记，设置四节名恢复中文。
 - **离线复验**：`node scripts/audit.mjs --json` 无 error；10 个测试文件逐文件运行共 391 项通过，失败 / 取消 / 跳过均 0（client 101、approve 32、host 85、features 18、locale 7、restart 54、restart-helper 22、session-delete 40、turn-delete 26、workspace 6）。
 - **收尾**：隔离实例已通过其自身 `POST /api/basket/shutdown` 返回 202 后退出，端口释放；隔离 profile 的本地目录联接已用 `rmdir` 摘除，仓库未受影响；临时验证产物移入本地 `trash/`，不提交。
+
+## 显示名调整（发布前复验）
+
+- **改动**：`approvePresetName` 从固定双语 `自动授权 / Auto-authorization` 改为中文 `自动授权`；预设说明不变。`renameGeneratedPreset()` 同时识别 `自动审批` 与 `自动授权 / Auto-authorization` 两种旧默认名称，以及新旧两种生成注释头；只迁移结构完整的插件生成模板，换行符、其他配置与自定义名称保持原样。README、DETAIL、CONTRACT 同步更新。
+- **离线复验**：`node scripts/audit.mjs --json` 无 error；10 个测试文件逐文件运行退出码全 0（client 101、approve 32、host 85、features 18、locale 7、restart 54、restart-helper 22、session-delete 40、turn-delete 26、workspace 6，共 391 项）。
+- **隔离环境**：另起独立的 `DSH_HOME`、`iso303` profile、隔离工作区和空闲端口，加载本地 `link:` 修复副本；初始 profile patch 预置为旧双语名称，启动后该行已迁移为 `name: 自动授权`，旧双语名称全文不再出现。首次页面探测后强制刷新，六条探针均 200，`features()` 六项全为 `true`。
+- **中文界面读数**：设置页四节为「热重启 / 任务完成提醒 / 每轮花费 / 自动授权」。权限菜单三行为「工作区内修改」「完全权限」「自动授权」；只有自动授权行带 `data-basket-approve-glyph="item"`，其 `::before` 为 14px × 14px SVG mask；另两行无标记且 `content: none`。选择后触发器 `aria-label` 为「访问模式，当前：自动授权」，子元素 2 个，带 `trigger` 标记，`::before` 为 16px × 16px SVG mask；全页共 2 个标记，截图中触发器和菜单行都可见盾牌。切回「工作区内修改」后触发器 `aria-label` 恢复、标记为空、`::before content: none`，全页标记数 0。
+- **英文界面读数**：切换到 English 后，设置页页签仍用插件自身英文文案 `Auto-authorization`；权限菜单三行为 `Workspace Write`、`Full access`、`自动授权`，自动授权行仍有 `item` 标记，页面不再出现旧标签 `自动授权 / Auto-authorization`。选择自动授权后触发器 `aria-label` 为 `Access mode, current: 自动授权`、子元素 2 个、带 `trigger` 标记、`::before` 为 16px × 16px，全页标记数 1。
 
 ## 仍然未验证
 
